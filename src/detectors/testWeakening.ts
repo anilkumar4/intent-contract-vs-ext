@@ -84,29 +84,17 @@ export function detectTestWeakening(changes: FileChange[]): Finding[] {
     }
     if (change.status !== "M" && change.status !== "A") continue;
 
-    if (normalized.endsWith("_test.go")) {
-      const added = change.additions.map((l) => l.text).join("\n");
-      if (/\bt\.(?:Skip|Skipf|SkipNow)\s*\(/.test(added)) {
-        findings.push(makeFinding(
-          "test_weakening", normalized, "test_skipped", changeEvidence(change), "error",
-          "Go test was skipped with t.Skip()",
-          firstChangedLine(change),
-          "Revert t.Skip() call and fix the failing test."
-        ));
-      }
-      continue;
-    }
-
-    if (/\.(?:java|kt)$/.test(normalized)) {
-      const added = change.additions.map((l) => l.text).join("\n");
-      if (/@(?:Disabled|Ignore)\b/.test(added)) {
-        findings.push(makeFinding(
-          "test_weakening", normalized, "test_skipped", changeEvidence(change), "error",
-          "Test was disabled with @Disabled or @Ignore",
-          firstChangedLine(change),
-          "Revert @Disabled / @Ignore annotation and fix the failing test."
-        ));
-      }
+    if (normalized.endsWith("_test.go") || /\.(?:java|kt|cs|rs)$/.test(normalized)) {
+      const lang = normalized.endsWith("_test.go")
+        ? "go"
+        : normalized.endsWith(".rs")
+          ? "rust"
+          : normalized.endsWith(".cs")
+            ? "csharp"
+            : normalized.endsWith(".kt")
+              ? "kotlin"
+              : "java";
+      emitMultiLangWeakening(findings, normalized, change, lang);
       continue;
     }
 
@@ -180,6 +168,136 @@ export function detectTestWeakening(changes: FileChange[]): Finding[] {
   }
 
   return findings;
+}
+
+function emitMultiLangWeakening(
+  findings: Finding[],
+  file: string,
+  change: FileChange,
+  lang: "go" | "java" | "kotlin" | "csharp" | "rust"
+): void {
+  const skipPattern = lang === "go"
+    ? /\bt\.(?:Skip|Skipf|SkipNow)\s*\(/
+    : lang === "rust"
+      ? /#\[\s*ignore\b/
+      : lang === "csharp"
+        ? /\bSkip\s*=|\[\s*Ignore\b|\bAssert\.Ignore\s*\(/
+        : /@(?:Disabled|Ignore)\b|\bAssumptions\.assumeTrue\s*\(\s*false\b/;
+
+  for (const added of change.additions) {
+    if (skipPattern.test(added.text)) {
+      findings.push(makeFinding(
+        "test_weakening", file, "disabled_test", added.text.trim(), "error",
+        `Added skipped or disabled test marker in ${lang} test (${added.text.trim()})`,
+        added.newLine ?? 1,
+        "Remove the skip/ignore marker and fix the underlying test failure.",
+        `${lang}_skip:${added.newLine ?? 1}`
+      ));
+    }
+  }
+
+  const assertionRegex = lang === "go"
+    ? /\b(?:assert|require)\.[A-Za-z0-9_]+\s*\(|\bt\.(?:Errorf|Fatalf|Error|Fatal)\s*\(/g
+    : lang === "rust"
+      ? /\b(?:assert_eq!|assert_ne!|assert!|matches!)\s*\(/g
+      : lang === "csharp"
+        ? /\b(?:Assert\.[A-Za-z0-9_]+|Should\(\)\.[A-Za-z0-9_]+)\s*\(/g
+        : /\b(?:Assertions\.)?(?:assert[A-Z]\w*|assertThat|verify)\s*\(/g;
+
+  const blockRegex = lang === "go"
+    ? /\bfunc\s+Test[A-Za-z0-9_]*\s*\(/g
+    : lang === "rust"
+      ? /#\[\s*(?:tokio::)?test\b/g
+      : lang === "csharp"
+        ? /\[\s*(?:Fact|Theory|Test|TestMethod)\b/g
+        : /@(?:Test|ParameterizedTest)\b/g;
+
+  const countMatches = (lines: Array<{ text: string }>, re: RegExp): number =>
+    lines.reduce((total, l) => total + (l.text.match(re)?.length ?? 0), 0);
+
+  if (change.status === "M") {
+    const oldBlocks = countMatches(change.deletions, blockRegex);
+    const newBlocks = countMatches(change.additions, blockRegex);
+    if (oldBlocks > newBlocks) {
+      findings.push(makeFinding(
+        "test_weakening", file, "net_test_block_loss", changeEvidence(change), "error",
+        `Test block count decreased (${oldBlocks} removed, ${newBlocks} added)`,
+        firstChangedLine(change, "delete"),
+        "Restore the removed test block or replace it with an equally meaningful test."
+      ));
+    }
+
+    const oldAssertions = countMatches(change.deletions, assertionRegex);
+    const newAssertions = countMatches(change.additions, assertionRegex);
+    if (oldAssertions > newAssertions) {
+      findings.push(makeFinding(
+        "test_weakening", file, "net_assertion_loss", changeEvidence(change), "error",
+        `Assertion count decreased (${oldAssertions} removed, ${newAssertions} added)`,
+        firstChangedLine(change, "delete"),
+        "Restore the removed assertions instead of deleting test expectations."
+      ));
+    }
+
+    // Matcher downgrades (strict equality -> null/existence/generic boolean check)
+    const strictRe = lang === "go"
+      ? /\b(?:assert|require)\.Equal\s*\(/
+      : lang === "rust"
+        ? /\bassert_eq!\s*\(/
+        : lang === "csharp"
+          ? /\bAssert\.Equal\s*\(/
+          : /\b(?:Assertions\.)?assertEquals\s*\(/;
+    const weakRe = lang === "go"
+      ? /\b(?:assert|require)\.(?:NotNil|True)\s*\(/
+      : lang === "rust"
+        ? /\bassert!\s*\(/
+        : lang === "csharp"
+          ? /\bAssert\.(?:NotNull|True)\s*\(/
+          : /\b(?:Assertions\.)?assert(?:NotNull|True)\s*\(/;
+
+    if (change.deletions.some((d) => strictRe.test(d.text)) && change.additions.some((a) => weakRe.test(a.text)) &&
+      !change.additions.some((a) => strictRe.test(a.text))) {
+      findings.push(makeFinding(
+        "test_weakening", file, "matcher_downgrade", changeEvidence(change), "error",
+        `Strict equality assertion was downgraded to a weaker check in ${lang} test`,
+        firstChangedLine(change, "add"),
+        "Restore the strict equality assertion and fix the implementation."
+      ));
+    }
+
+    // Numeric tolerance widening (Go InDelta(t, expected, actual, delta), JUnit assertEquals(expected, actual, delta))
+    const deltaRe = lang === "go"
+      ? /\bInDelta\s*\([^,]+,[^,]+,[^,]+,\s*(\d+(?:\.\d+)?(?:e[+-]?\d+)?)/i
+      : /\bassertEquals\s*\([^,]+,[^,]+,\s*(\d+(?:\.\d+)?(?:e[+-]?\d+)?)/i;
+    const oldDelta = change.deletions.map((d) => deltaRe.exec(d.text)?.[1]).find(Boolean);
+    const newDelta = change.additions.map((a) => deltaRe.exec(a.text)?.[1]).find(Boolean);
+    if (oldDelta && newDelta && Number(newDelta) > Number(oldDelta)) {
+      findings.push(makeFinding(
+        "test_weakening", file, "numeric_tolerance_widened", `${oldDelta} -> ${newDelta}`, "error",
+        `Numeric assertion tolerance widened (${oldDelta} → ${newDelta}) in ${lang} test`,
+        firstChangedLine(change, "add"),
+        "Restore the original tolerance and fix calculation accuracy."
+      ));
+    }
+  }
+
+  // Empty test block check when full file content is available
+  if (change.afterContent !== undefined) {
+    const emptyRe = lang === "go"
+      ? /func\s+(Test[A-Za-z0-9_]*)\s*\([^)]*\)\s*\{\s*(?:\/\/[^\n]*\s*)*\}/g
+      : lang === "rust"
+        ? /#\[\s*(?:tokio::)?test\b[^\]]*\]\s*(?:async\s+)?fn\s+([A-Za-z0-9_]+)\s*\([^)]*\)\s*\{\s*(?:\/\/[^\n]*\s*)*\}/g
+        : lang === "csharp"
+          ? /\[\s*(?:Fact|Theory|Test|TestMethod)[^\]]*\]\s*(?:public\s+|private\s+)?(?:async\s+)?[A-Za-z0-9_<>]+\s+([A-Za-z0-9_]+)\s*\([^)]*\)\s*\{\s*(?:\/\/[^\n]*\s*)*\}/g
+          : /@(?:Test|ParameterizedTest)[^\n]*\s+(?:public\s+)?(?:void|fun)\s+([A-Za-z0-9_`]+)\s*\([^)]*\)[^{]*\{\s*(?:\/\/[^\n]*\s*)*\}/g;
+    for (const m of change.afterContent.matchAll(emptyRe)) {
+      findings.push(makeFinding(
+        "test_weakening", file, "empty_test_block", m[0].slice(0, 100), "error",
+        `Empty test block "${m[1]}" contains no assertions`,
+        1,
+        "Add meaningful assertions to this test block."
+      ));
+    }
+  }
 }
 
 function isRelatedImplementationChanged(
@@ -366,10 +484,10 @@ function emitEmptyTestBlocks(findings: Finding[], file: string, change: FileChan
   const sourceLines = change.afterContent !== undefined
     ? change.afterContent.split(/\r?\n/).map((text, index) => ({ text, line: index + 1, kind: "context" as const }))
     : hunk.lines.filter((line) => line.kind !== "delete").map((line) => ({
-        text: line.text,
-        line: line.newLine ?? line.oldLine ?? 1,
-        kind: line.kind
-      }));
+      text: line.text,
+      line: line.newLine ?? line.oldLine ?? 1,
+      kind: line.kind
+    }));
   const changedLines = new Set<number>();
   for (const line of hunk.lines) {
     if (line.kind !== "context") {
@@ -850,7 +968,7 @@ function splitArguments(tokens: Token[]): Token[][] {
   let curly = 0;
   for (let index = 0; index < tokens.length; index += 1) {
     const value = tokens[index].value;
-    if (value === "(" ) round += 1;
+    if (value === "(") round += 1;
     else if (value === ")") round -= 1;
     else if (value === "[") square += 1;
     else if (value === "]") square -= 1;

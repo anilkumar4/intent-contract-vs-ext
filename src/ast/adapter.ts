@@ -67,14 +67,37 @@ export function getRegisteredAstAdapters(): readonly LanguageAstAdapter[] {
   return optionalAdapters;
 }
 
-export async function tryLoadTreeSitterAdapter(): Promise<LanguageAstAdapter | undefined> {
+export async function tryLoadTreeSitterAdapter(options?: {
+  wasmDirs?: string[];
+  repoRoot?: string;
+}): Promise<LanguageAstAdapter | undefined> {
   // Optional dynamic load hook: never throws in restricted or offline environments.
   try {
-    const modName = "web-tree-sitter";
-    const dynamicImport = new Function("m", "return import(m)") as (m: string) => Promise<unknown>;
-    await dynamicImport(modName);
+    const { loadTreeSitterWasmAdapter } = await import("./treeSitterAdapter");
+    const adapter = await loadTreeSitterWasmAdapter(options);
+    if (adapter) {
+      registerAstAdapter(adapter);
+      return adapter;
+    }
     return optionalAdapters.find((a) => a.id.startsWith("tree-sitter"));
   } catch {
     return undefined;
   }
+}
+
+export async function resolveAstAdapterForFile(
+  file: string,
+  options?: { wasmDirs?: string[]; repoRoot?: string }
+): Promise<LanguageAstAdapter | undefined> {
+  const registered = optionalAdapters.find((adapter) => adapter.supports(file));
+  if (registered) return registered;
+  if (/\.(?:[mc]?[jt]sx?)$/i.test(file)) {
+    const { loadTsAstAdapter } = await import("./tsAdapter");
+    return loadTsAstAdapter();
+  }
+  const tsWasm = await tryLoadTreeSitterAdapter(options);
+  if (tsWasm?.supports(file)) return tsWasm;
+  const { MultiLangStructuralAdapter } = await import("./multiLangAdapter");
+  const multi = new MultiLangStructuralAdapter();
+  return multi.supports(file) ? multi : undefined;
 }

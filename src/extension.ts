@@ -70,6 +70,10 @@ let extensionContext: vscode.ExtensionContext | undefined;
 
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
   extensionContext = context;
+  const configuredWasmDir = vscode.workspace.getConfiguration("intentContract").get<string>("treeSitterWasmDir", "");
+  if (configuredWasmDir) {
+    process.env.INTENT_CONTRACT_TREE_SITTER_WASM_DIR = configuredWasmDir;
+  }
   output = vscode.window.createOutputChannel("Intent Contract");
   statusBar = new ContractStatusBar();
   treeProvider = new FindingsTreeProvider();

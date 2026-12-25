@@ -1,0 +1,281 @@
+import fs from "node:fs/promises";
+import path from "node:path";
+import type {
+  AstAssertionNode,
+  AstImportRef,
+  AstSymbolNode,
+  AstTestBlock,
+  LanguageAstAdapter
+} from "./adapter";
+import { multiLangForFile, MultiLangStructuralAdapter, type SupportedMultiLang } from "./multiLangAdapter";
+
+export interface TreeSitterNodeLike {
+  type: string;
+  text: string;
+  startPosition: { row: number; column: number };
+  endPosition: { row: number; column: number };
+  startIndex: number;
+  endIndex: number;
+  namedChildren?: TreeSitterNodeLike[];
+  childForFieldName?: (name: string) => TreeSitterNodeLike | null;
+}
+
+export interface TreeSitterParserLike {
+  setLanguage(language: unknown): void;
+  parse(source: string): { rootNode: TreeSitterNodeLike; delete?: () => void };
+  delete?: () => void;
+}
+
+export interface TreeSitterRuntimeLike {
+  init(options?: { locateFile?: (file: string) => string }): Promise<void>;
+  Language: {
+    load(wasmPath: string): Promise<unknown>;
+  };
+  new (): TreeSitterParserLike;
+}
+
+export const TREE_SITTER_GRAMMAR_FILES: Record<SupportedMultiLang, string> = {
+  python: "tree-sitter-python.wasm",
+  go: "tree-sitter-go.wasm",
+  java: "tree-sitter-java.wasm",
+  kotlin: "tree-sitter-kotlin.wasm",
+  csharp: "tree-sitter-c_sharp.wasm",
+  rust: "tree-sitter-rust.wasm"
+};
+
+/**
+ * Real pluggable web-tree-sitter WASM adapter supporting Python, Go, Java, Kotlin,
+ * C#, and Rust whenever a user/org supplies local .wasm grammar packs (zero CDN,
+ * zero 52 MB default VSIX bloat). Gracefully delegates to MultiLangStructuralAdapter
+ * for any language whose .wasm file is unavailable.
+ */
+export class TreeSitterWasmAdapter implements LanguageAstAdapter {
+  public readonly id = "tree-sitter-wasm";
+  private readonly fallback = new MultiLangStructuralAdapter();
+  private readonly languages = new Map<SupportedMultiLang, unknown>();
+  private readonly runtime: TreeSitterRuntimeLike;
+
+  constructor(runtime: TreeSitterRuntimeLike, languages: Map<SupportedMultiLang, unknown>) {
+    this.runtime = runtime;
+    for (const [k, v] of languages) this.languages.set(k, v);
+  }
+
+  public get loadedLanguages(): SupportedMultiLang[] {
+    return [...this.languages.keys()].sort();
+  }
+
+  public supports(file: string): boolean {
+    const lang = multiLangForFile(file);
+    return Boolean(lang && this.languages.has(lang));
+  }
+
+  public extractSymbols(source: string, file: string): AstSymbolNode[] {
+    const lang = multiLangForFile(file);
+    if (!lang || !this.languages.has(lang)) return this.fallback.extractSymbols(source, file);
+    const tree = this.parseWith(lang, source);
+    if (!tree) return this.fallback.extractSymbols(source, file);
+    try {
+      const symbols: AstSymbolNode[] = [];
+      const walk = (node: TreeSitterNodeLike): void => {
+        const mapped = mapSymbolNode(node, lang);
+        if (mapped) symbols.push(mapped);
+        for (const child of node.namedChildren ?? []) walk(child);
+      };
+      walk(tree.rootNode);
+      return symbols.length > 0 ? symbols : this.fallback.extractSymbols(source, file);
+    } finally {
+      tree.delete?.();
+    }
+  }
+
+  public extractImports(source: string, file: string): AstImportRef[] {
+    const lang = multiLangForFile(file);
+    if (!lang || !this.languages.has(lang)) return this.fallback.extractImports(source, file);
+    const tree = this.parseWith(lang, source);
+    if (!tree) return this.fallback.extractImports(source, file);
+    try {
+      const refs: AstImportRef[] = [];
+      const walk = (node: TreeSitterNodeLike): void => {
+        if (/import|using_directive|use_declaration/.test(node.type)) {
+          const spec = node.text
+            .replace(/^(?:global\s+)?(?:import|from|using|use)\s+(?:static\s+)?/, "")
+            .replace(/\s+import\s+.*$/, "")
+            .replace(/;$/, "")
+            .replace(/^["']|["']$/g, "")
+            .trim();
+          if (spec) refs.push({ specifier: spec, line: node.startPosition.row + 1 });
+        }
+        for (const child of node.namedChildren ?? []) walk(child);
+      };
+      walk(tree.rootNode);
+      return refs;
+    } finally {
+      tree.delete?.();
+    }
+  }
+
+  public extractTestBlocks(source: string, file: string): AstTestBlock[] {
+    const lang = multiLangForFile(file);
+    if (!lang || !this.languages.has(lang)) return this.fallback.extractTestBlocks(source, file);
+    const tree = this.parseWith(lang, source);
+    if (!tree) return this.fallback.extractTestBlocks(source, file);
+    try {
+      const blocks: AstTestBlock[] = [];
+      const walk = (node: TreeSitterNodeLike): void => {
+        if (/^(?:function_definition|function_declaration|method_declaration|function_item)$/.test(node.type)) {
+          const name = node.childForFieldName?.("name")?.text ?? "";
+          const isTest = (lang === "python" && name.startsWith("test_")) ||
+            (lang === "go" && name.startsWith("Test")) ||
+            /@(?:Test|ParameterizedTest)\b|#\[\s*(?:tokio::)?test\b|\[\s*(?:Fact|Theory|Test|TestMethod)\b/.test(node.text);
+          if (isTest && name) {
+            const assertions: AstAssertionNode[] = [];
+            const walkBody = (inner: TreeSitterNodeLike, inCond: boolean, inTry: boolean): void => {
+              const nextCond = inCond || /if_statement|switch_statement|match_expression/.test(inner.type);
+              const nextTry = inTry || /try_statement/.test(inner.type);
+              if (/assert_statement|call_expression|invocation_expression|macro_invocation/.test(inner.type)) {
+                const match = /\b(assert_eq!|assert_ne!|assert!|assert[A-Z]\w*|pytest\.raises|t\.(?:Error|Fatal)\w*)\b/.exec(inner.text);
+                if (match && !inner.text.includes("\n")) {
+                  assertions.push({
+                    line: inner.startPosition.row + 1,
+                    target: inner.text.trim(),
+                    matcher: match[1],
+                    negated: /(?:Not|False|Ne|!=)/.test(match[1]),
+                    isAsyncChain: false,
+                    isAwaitedOrReturned: false,
+                    inConditional: nextCond,
+                    inTryCatch: nextTry,
+                    rawText: inner.text.trim()
+                  });
+                }
+              }
+              for (const child of inner.namedChildren ?? []) walkBody(child, nextCond, nextTry);
+            };
+            walkBody(node, false, false);
+            blocks.push({
+              name,
+              startLine: node.startPosition.row + 1,
+              endLine: node.endPosition.row + 1,
+              skipped: /@(?:Disabled|Ignore)\b|skip\b|#\[\s*ignore\b|Skip\s*=/.test(node.text),
+              focused: false,
+              assertions,
+              mocks: []
+            });
+            return;
+          }
+        }
+        for (const child of node.namedChildren ?? []) walk(child);
+      };
+      walk(tree.rootNode);
+      return blocks.length > 0 ? blocks : this.fallback.extractTestBlocks(source, file);
+    } finally {
+      tree.delete?.();
+    }
+  }
+
+  private parseWith(lang: SupportedMultiLang, source: string): { rootNode: TreeSitterNodeLike; delete?: () => void } | undefined {
+    const language = this.languages.get(lang);
+    if (!language) return undefined;
+    const parser = new this.runtime();
+    try {
+      parser.setLanguage(language);
+      return parser.parse(source);
+    } catch {
+      return undefined;
+    } finally {
+      parser.delete?.();
+    }
+  }
+}
+
+function mapSymbolNode(node: TreeSitterNodeLike, lang: SupportedMultiLang): AstSymbolNode | undefined {
+  const name = node.childForFieldName?.("name")?.text;
+  if (!name) return undefined;
+  let kind: AstSymbolNode["kind"] | undefined;
+  if (node.type === "function_definition" || node.type === "function_declaration" || node.type === "function_item") {
+    kind = "function";
+  } else if (node.type === "method_declaration") {
+    kind = "method";
+  } else if (node.type === "class_definition" || node.type === "class_declaration" || node.type === "struct_item" || node.type === "type_declaration") {
+    kind = "class";
+  } else if (node.type === "interface_declaration" || node.type === "trait_item") {
+    kind = "interface";
+  } else if (node.type === "enum_declaration" || node.type === "enum_item") {
+    kind = "enum";
+  }
+  if (!kind) return undefined;
+  const exported = lang === "go" ? /^[A-Z]/.test(name)
+    : lang === "python" ? !name.startsWith("_")
+      : /^(?:pub|public)\b/.test(node.text.trim());
+  return {
+    name,
+    qualifiedName: name,
+    kind,
+    exported,
+    startLine: node.startPosition.row + 1,
+    endLine: node.endPosition.row + 1,
+    startOffset: node.startIndex,
+    endOffset: node.endIndex
+  };
+}
+
+export async function discoverWasmGrammarPaths(candidateDirs: string[]): Promise<Map<SupportedMultiLang, string>> {
+  const found = new Map<SupportedMultiLang, string>();
+  for (const dir of candidateDirs) {
+    if (!dir) continue;
+    for (const [lang, fileName] of Object.entries(TREE_SITTER_GRAMMAR_FILES) as Array<[SupportedMultiLang, string]>) {
+      if (found.has(lang)) continue;
+      const fullPath = path.join(dir, fileName);
+      try {
+        await fs.access(fullPath);
+        found.set(lang, fullPath);
+      } catch {
+        continue;
+      }
+    }
+  }
+  return found;
+}
+
+export async function loadTreeSitterWasmAdapter(options: {
+  wasmDirs?: string[];
+  repoRoot?: string;
+  runtimeLoader?: () => Promise<TreeSitterRuntimeLike>;
+} = {}): Promise<TreeSitterWasmAdapter | undefined> {
+  const candidateDirs = [
+    ...(options.wasmDirs ?? []),
+    process.env.INTENT_CONTRACT_TREE_SITTER_WASM_DIR ?? "",
+    ...(options.repoRoot ? [
+      path.join(options.repoRoot, ".intent", "grammars"),
+      path.join(options.repoRoot, "node_modules", "tree-sitter-wasms", "out")
+    ] : [])
+  ].filter(Boolean);
+
+  const grammarPaths = await discoverWasmGrammarPaths(candidateDirs);
+  if (grammarPaths.size === 0) return undefined;
+
+  let runtime: TreeSitterRuntimeLike;
+  try {
+    if (options.runtimeLoader) {
+      runtime = await options.runtimeLoader();
+    } else {
+      const modName = "web-tree-sitter";
+      const dynamicImport = new Function("m", "return import(m)") as (m: string) => Promise<{ default?: TreeSitterRuntimeLike } & TreeSitterRuntimeLike>;
+      const mod = await dynamicImport(modName);
+      runtime = (mod.default ?? mod) as TreeSitterRuntimeLike;
+    }
+    await runtime.init();
+  } catch {
+    return undefined;
+  }
+
+  const loaded = new Map<SupportedMultiLang, unknown>();
+  for (const [lang, wasmPath] of grammarPaths) {
+    try {
+      loaded.set(lang, await runtime.Language.load(wasmPath));
+    } catch {
+      continue;
+    }
+  }
+  if (loaded.size === 0) return undefined;
+  return new TreeSitterWasmAdapter(runtime, loaded);
+}

@@ -4,7 +4,14 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { afterEach, describe, expect, it } from "vitest";
 import { loadTsAstAdapter } from "../../src/ast/tsAdapter";
-import { tryLoadTreeSitterAdapter } from "../../src/ast/adapter";
+import { tryLoadTreeSitterAdapter, resolveAstAdapterForFile } from "../../src/ast/adapter";
+import { MultiLangStructuralAdapter } from "../../src/ast/multiLangAdapter";
+import {
+  loadTreeSitterWasmAdapter,
+  TreeSitterWasmAdapter,
+  type TreeSitterNodeLike,
+  type TreeSitterRuntimeLike
+} from "../../src/ast/treeSitterAdapter";
 import { detectTestIntegrityV2 } from "../../src/detectors/testIntegrityV2";
 import { detectTestWeakening } from "../../src/detectors/testWeakening";
 import { analyzeTestImpact } from "../../src/qa/testImpact";
@@ -255,5 +262,137 @@ tests:
     await fs.writeFile(path.join(root, "bad.json"), JSON.stringify({ numTotalTests: 10, numPassedTests: 9, numPendingTests: 1, numFailedTests: 0 }));
     expect(await runCli(["--workspace", root, "verify-tests", "--baseline", "base.json", "--current", "good.json"])).toBe(0);
     expect(await runCli(["--workspace", root, "verify-tests", "--baseline", "base.json", "--current", "bad.json"])).toBe(1);
+  });
+
+  it("provides full Python/Go/Java/Kotlin/C#/Rust parity via MultiLangStructuralAdapter & pluggable TreeSitterWasmAdapter", async () => {
+    const multi = new MultiLangStructuralAdapter();
+    expect(multi.supports("a.py")).toBe(true);
+    expect(multi.supports("a.go")).toBe(true);
+    expect(multi.supports("a.java")).toBe(true);
+    expect(multi.supports("a.kt")).toBe(true);
+    expect(multi.supports("a.cs")).toBe(true);
+    expect(multi.supports("a.rs")).toBe(true);
+    expect(multi.supports("a.ts")).toBe(false);
+
+    // Go test block extraction + imports + symbols
+    const goSrc = `package billing\nimport "testing"\nfunc Calc(x int) int {\n  return x\n}\nfunc TestCalc(t *testing.T) {\n  if true {\n    assert.Equal(t, 1, Calc(1))\n  }\n}\n`;
+    expect(multi.extractSymbols(goSrc, "billing_test.go").map((s) => s.name)).toContain("Calc");
+    expect(multi.extractImports(goSrc, "billing_test.go").map((i) => i.specifier)).toContain("testing");
+    const goBlocks = multi.extractTestBlocks(goSrc, "billing_test.go");
+    expect(goBlocks[0].name).toBe("TestCalc");
+    expect(goBlocks[0].assertions[0].inConditional).toBe(true);
+
+    // Rust test block with #[ignore]
+    const rsSrc = `use crate::math;\npub fn add(a: i32, b: i32) -> i32 {\n  a + b\n}\n#[test]\n#[ignore]\nfn adds_two() {\n  assert_eq!(add(1, 1), 2);\n}\n`;
+    expect(multi.extractSymbols(rsSrc, "lib.rs").map((s) => s.name)).toContain("add");
+    expect(multi.extractTestBlocks(rsSrc, "lib.rs")[0]).toMatchObject({ name: "adds_two", skipped: true });
+
+    // C# xUnit skipped test
+    const csSrc = `using Xunit;\npublic class CalcTests {\n  [Fact(Skip = "later")]\n  public void Adds() {\n    Assert.Equal(2, 1 + 1);\n  }\n}\n`;
+    expect(multi.extractTestBlocks(csSrc, "CalcTests.cs")[0]).toMatchObject({ name: "Adds", skipped: true });
+
+    // Kotlin @Test + @Disabled
+    const ktSrc = `import org.junit.jupiter.api.Test\nclass CalcTest {\n  @Test\n  fun computes() {\n    assertEquals(4, 2 + 2)\n  }\n}\n`;
+    expect(multi.extractTestBlocks(ktSrc, "CalcTest.kt")[0].name).toBe("computes");
+
+    // Multi-lang testWeakening parity (Go assertion loss + downgrade + tolerance + empty block; Rust #[ignore] + downgrade)
+    const goFindings = detectTestWeakening([
+      {
+        status: "M",
+        file: "billing/calc_test.go",
+        binary: false,
+        additions: [
+          { kind: "add", text: "assert.NotNil(t, res)", newLine: 3 },
+          { kind: "add", text: "assert.InDelta(t, 1.0, res, 0.5)", newLine: 4 }
+        ],
+        deletions: [
+          { kind: "delete", text: "assert.Equal(t, 1.0, res)", oldLine: 3 },
+          { kind: "delete", text: "assert.InDelta(t, 1.0, res, 0.01)", oldLine: 4 },
+          { kind: "delete", text: "assert.Equal(t, true, ok)", oldLine: 5 }
+        ],
+        afterContent: "func TestEmpty(t *testing.T) {}\n"
+      },
+      {
+        status: "M",
+        file: "src/math.rs",
+        binary: false,
+        additions: [
+          { kind: "add", text: "#[ignore]", newLine: 1 },
+          { kind: "add", text: "assert!(x > 0);", newLine: 3 }
+        ],
+        deletions: [
+          { kind: "delete", text: "assert_eq!(x, 1);", oldLine: 3 }
+        ]
+      }
+    ]);
+    const goRules = new Set(goFindings.map((f) => f.rule));
+    expect(goRules.has("net_assertion_loss")).toBe(true);
+    expect(goRules.has("matcher_downgrade")).toBe(true);
+    expect(goRules.has("numeric_tolerance_widened")).toBe(true);
+    expect(goRules.has("empty_test_block")).toBe(true);
+    expect(goRules.has("disabled_test")).toBe(true);
+
+    // Multi-lang testIntegrityV2 (Java conditional & swallowed assertion)
+    const javaV2 = await detectTestIntegrityV2([
+      {
+        status: "A",
+        file: "src/test/BillingTest.java",
+        binary: false,
+        afterContent: `class BillingTest {\n  @Test\n  void checks() {\n    if (ok) {\n      assertEquals(1, 1);\n    }\n    try {\n      assertEquals(2, 2);\n    } catch (Exception e) {}\n  }\n}\n`,
+        additions: [
+          { kind: "add", text: "      assertEquals(1, 1);", newLine: 5 },
+          { kind: "add", text: "      assertEquals(2, 2);", newLine: 8 }
+        ],
+        deletions: []
+      }
+    ]);
+    const javaRules = new Set(javaV2.map((f) => f.rule));
+    expect(javaRules.has("conditional_assertion")).toBe(true);
+    expect(javaRules.has("swallowed_assertion_exception")).toBe(true);
+
+    // resolveAstAdapterForFile picks built-in multi-lang adapter cleanly when no WASM grammar pack exists
+    const resolved = await resolveAstAdapterForFile("pkg/calc_test.go");
+    expect(resolved?.id).toBe("builtin-multilang-structural");
+
+    // TreeSitterWasmAdapter works with an injected runtime loader & local .wasm file
+    const root = await makeTempRepo();
+    const grammarDir = path.join(root, ".intent", "grammars");
+    await fs.mkdir(grammarDir, { recursive: true });
+    await fs.writeFile(path.join(grammarDir, "tree-sitter-go.wasm"), "fake-wasm");
+
+    const fakeNode: TreeSitterNodeLike = {
+      type: "program",
+      text: "func Add() {}",
+      startPosition: { row: 0, column: 0 },
+      endPosition: { row: 0, column: 13 },
+      startIndex: 0,
+      endIndex: 13,
+      namedChildren: [
+        {
+          type: "function_declaration",
+          text: "func Add() {}",
+          startPosition: { row: 0, column: 0 },
+          endPosition: { row: 0, column: 13 },
+          startIndex: 0,
+          endIndex: 13,
+          childForFieldName: (name) => name === "name"
+            ? { type: "identifier", text: "Add", startPosition: { row: 0, column: 5 }, endPosition: { row: 0, column: 8 }, startIndex: 5, endIndex: 8 }
+            : null
+        }
+      ]
+    };
+    class FakeTreeSitter {
+      public static async init(): Promise<void> {}
+      public static Language = { load: async () => ({ ok: true }) };
+      public setLanguage(): void {}
+      public parse() { return { rootNode: fakeNode }; }
+    }
+    const wasmAdapter = await loadTreeSitterWasmAdapter({
+      repoRoot: root,
+      runtimeLoader: async () => FakeTreeSitter as unknown as TreeSitterRuntimeLike
+    });
+    expect(wasmAdapter).toBeInstanceOf(TreeSitterWasmAdapter);
+    expect(wasmAdapter?.loadedLanguages).toEqual(["go"]);
+    expect(wasmAdapter?.extractSymbols("func Add() {}", "math.go")[0]).toMatchObject({ name: "Add", exported: true });
   });
 });

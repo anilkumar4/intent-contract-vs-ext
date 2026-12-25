@@ -269,6 +269,11 @@
           "type": "boolean",
           "default": true,
           "description": "Show ambient in-editor Intent Contract status and scope actions at the top of active files."
+        },
+        "intentContract.treeSitterWasmDir": {
+          "type": "string",
+          "default": "",
+          "description": "Optional local directory containing tree-sitter-<lang>.wasm grammar packs (python, go, java, kotlin, c_sharp, rust). Falls back to built-in parsers when unset or unavailable."
         }
       }
     },

@@ -2,6 +2,7 @@ import path from "node:path";
 import type { FileChange, Finding } from "./types";
 import { makeFinding } from "./finding";
 import { loadTsAstAdapter } from "../ast/tsAdapter";
+import { resolveAstAdapterForFile } from "../ast/adapter";
 import { isTsJsFile } from "../ast/tsSymbols";
 
 const RUNNER_SABOTAGE_PATTERNS: Array<{ regex: RegExp; rule: string; label: string }> = [
@@ -58,7 +59,9 @@ export async function detectTestIntegrityV2(changes: FileChange[]): Promise<Find
 
     const isJsTest = isTsJsFile(file) && /\.(?:test|spec)\./i.test(base);
     const isPyTest = file.endsWith(".py") && (/(?:^|\/)tests?\//.test(file) || /(?:^|\/)test_.+\.py$|_test\.py$/.test(file));
-    if (!isJsTest && !isPyTest) continue;
+    const isOtherLangTest = file.endsWith("_test.go") ||
+      (/\.(?:java|kt|cs|rs)$/i.test(file) && /(?:^|\/)(?:test|tests)\/|Tests?\.(?:java|kt|cs)$/i.test(file));
+    if (!isJsTest && !isPyTest && !isOtherLangTest) continue;
 
     // 2. Flaky-masking inflation (timeouts, retries, xfail(strict=False)).
     for (const added of change.additions) {
@@ -213,6 +216,56 @@ export async function detectTestIntegrityV2(changes: FileChange[]): Promise<Find
             "Patch external collaborators only, not the module under test.",
             `py_sut:${patchMatch[1]}`
           ));
+        }
+      }
+      continue;
+    }
+
+    // 5. Go / Java / Kotlin / C# / Rust via tree-sitter WASM (when present) or built-in MultiLangStructuralAdapter.
+    if (isOtherLangTest && change.afterContent !== undefined) {
+      const adapter = await resolveAstAdapterForFile(file);
+      if (!adapter) continue;
+      const afterBlocks = adapter.extractTestBlocks(change.afterContent, file);
+      const beforeBlocks = change.beforeContent !== undefined
+        ? adapter.extractTestBlocks(change.beforeContent, file)
+        : [];
+      const changedLines = new Set(change.additions.map((a) => a.newLine).filter((n): n is number => n !== undefined));
+      const beforeCondCount = beforeBlocks.reduce((n, b) => n + b.assertions.filter((a) => a.inConditional).length, 0);
+      const afterCondCount = afterBlocks.reduce((n, b) => n + b.assertions.filter((a) => a.inConditional).length, 0);
+      const beforeTryCount = beforeBlocks.reduce((n, b) => n + b.assertions.filter((a) => a.inTryCatch).length, 0);
+      const afterTryCount = afterBlocks.reduce((n, b) => n + b.assertions.filter((a) => a.inTryCatch).length, 0);
+
+      for (const block of afterBlocks) {
+        const blockTouched = change.status === "A" || [...changedLines].some((ln) => ln >= block.startLine && ln <= block.endLine);
+        if (blockTouched && block.assertions.length === 0) {
+          findings.push(makeFinding(
+            "tautological_tests", file, "assertion_free_test", block.name, "error",
+            `Assertion-Free Test: "${block.name}" contains no assertion`,
+            block.startLine,
+            "Add an assertion verifying the behavior under test.",
+            `af:${block.name}`
+          ));
+        }
+        for (const a of block.assertions) {
+          const onLine = change.status === "A" || changedLines.has(a.line);
+          if (a.inConditional && onLine && afterCondCount > beforeCondCount) {
+            findings.push(makeFinding(
+              "test_weakening", file, "conditional_assertion", a.rawText, "error",
+              `Conditional assertion inside "${block.name}" may silently skip at runtime.`,
+              a.line,
+              "Remove the conditional wrapper around the assertion.",
+              `cond:${a.line}`
+            ));
+          }
+          if (a.inTryCatch && onLine && afterTryCount > beforeTryCount) {
+            findings.push(makeFinding(
+              "test_weakening", file, "swallowed_assertion_exception", a.rawText, "error",
+              `Assertion inside try/catch in "${block.name}" may swallow failures.`,
+              a.line,
+              "Remove the try/catch wrapper around the assertion.",
+              `trycatch:${a.line}`
+            ));
+          }
         }
       }
     }
