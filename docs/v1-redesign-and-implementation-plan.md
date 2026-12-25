@@ -195,7 +195,7 @@ flowchart TD
   - [x] Fixed `VisualContractBuilderPanel.resolveRoot()` in `src/ui/visualBuilder.ts` to use the active editor's workspace folder instead of hardcoding `workspaceFolders[0]`.
   - [x] Routed CLI (`src/cli/index.ts`) and MCP (`src/mcp/server.ts`) through `ContractEngine` for unified `start`/`check`/`revert`/`stop`/`getActive`/`revertOutOfScope` execution.
   - [x] Extracted Status Bar QuickPick HUD (`src/ui/statusMenu.ts`) and scoped workspace watcher (`src/ui/fileWatcher.ts`) from `src/extension.ts` (currently `844` lines).
-  - [ ] Full slimming of `src/extension.ts` to `< 250` lines (queued alongside Phase 2/3 UI split).
+  - [x] Full slimming of `src/extension.ts` to `< 250` lines — split `1,115` lines down to **`109` lines** via modular `src/extension/helpers.ts` (`207`), `src/extension/commands.ts` (`307`), and `src/extension/sessionController.ts` (`570`) with 100% command parity (`32/32` `package.json` commands + internal `intentContract.statusClick`).
 
 ### 1.2 Eliminate Duplicate / Triple Checks
 - **Problem:** `src/extension.ts:696-725` runs `analyzeArchitectureDrift()` twice per check (once inside `detectFindingsForWorkspace` and once right after), and `exportArchitectureDriftDiagram()` (`741-784`) calls `runCheck()` then snapshots, diffs, and analyzes a third time.
@@ -217,7 +217,9 @@ flowchart TD
 - **Problem:** `src/git/snapshot.ts:68-78` runs `write-tree` + `read-tree` unconditionally on every check, clearing stat-cache metadata on all 3,000+ tracked files and forcing `git add -A` to re-hash every file (`~2.5s` vs `~0.23s` previously).
 - **Tasks:**
   - [x] Added `scripts/bench.mjs` (`--files <count>`) and ran a 1,000-file synthetic benchmark: `start` (strict baseline) `4958 ms`, `check` (strict) `5116 ms`, `check` (fast) `2177 ms` (**2.35× faster**), `stop` `855 ms`.
-  - [ ] Run full-scale synthetic 3,000-file and 10,000-file benchmarks with `node scripts/bench.mjs --files 3000|10000`.
+  - [x] Ran full-scale synthetic 3,000-file and 10,000-file benchmarks with `node scripts/bench.mjs --files 3000|10000` (updated `scripts/bench.mjs` to batch file writes in chunks of 100 to avoid Windows `EMFILE`, raise `maxBuffer` to `64 MB`, pipe git stderr, and guard cleanup against `EBUSY`):
+    - `3,000 files`: `start` `5382 ms`, `check (strict)` `7024 ms`, `check (fast)` **`1960 ms`** (**3.58× faster**), `stop` `693 ms`.
+    - `10,000 files`: `start` `3340 ms`, `check (strict)` `4565 ms`, `check (fast)` **`2008 ms`** (**2.27× faster**), `stop` `620 ms` (single-sample Windows runs; `fast` mode stayed flat near `~2.0 s` across `1k`–`10k` files).
   - [x] Added `SnapshotMode = "strict" | "fast"` (default `"strict"` for CLI/MCP/hooks/manual checks; `"fast"` used by VS Code auto-check watch loop and selectable via `INTENT_CONTRACT_SNAPSHOT_MODE=fast`). `"fast"` preserves the copied stat cache with `fs.utimes` aligned to the real index timestamp.
   - [x] Implemented binary `DIRC` v2/v3 selective racy-entry invalidation (`src/git/indexReader.ts` wired into `"fast"` mode in `src/git/snapshot.ts`; invalidates only entries with `mtimeMs === 0` or `mtimeMs >= indexMtimeMs - 2000` via `git update-index -z --index-info`, falling back to full reset if all entries are racy, and safely returning `undefined` for v4/SHA-256/invalid headers). Covered by unit & same-second same-length edit tests in `test/core/phase1.test.ts`.
   - [x] Verified the racy-git integration test in `test/git/snapshot.integration.test.ts` remains 100% green.

@@ -14,7 +14,12 @@ if (!Number.isFinite(fileCount) || fileCount <= 0) {
 const cliPath = path.resolve("dist/cli.js");
 
 function git(cwd, gitArgs) {
-  return execFileSync("git", ["-C", cwd, ...gitArgs], { encoding: "utf8", windowsHide: true });
+  return execFileSync("git", ["-C", cwd, ...gitArgs], {
+    encoding: "utf8",
+    windowsHide: true,
+    maxBuffer: 64 * 1024 * 1024,
+    stdio: ["ignore", "pipe", "pipe"]
+  });
 }
 
 function runCli(cwd, cliArgs, extraEnv = {}) {
@@ -23,7 +28,8 @@ function runCli(cwd, cliArgs, extraEnv = {}) {
     cwd,
     env: { ...process.env, ...extraEnv },
     encoding: "utf8",
-    windowsHide: true
+    windowsHide: true,
+    maxBuffer: 64 * 1024 * 1024
   });
   return Math.round(performance.now() - start);
 }
@@ -46,24 +52,33 @@ async function main() {
       "name: bench\nintent: Benchmark snapshot performance\nscope:\n  modify: [\"src/mod-0/**\"]\nforbid: [new_dependencies, high_risk_files]\nallow_exceptions: false\n"
     );
 
-    const writes = [];
-    for (let i = 0; i < fileCount; i += 1) {
-      const dir = `mod-${i % dirs}`;
-      writes.push(fs.writeFile(path.join(root, "src", dir, `file-${i}.ts`), `export const value${i} = ${i};\n`));
+    const batchSize = 100;
+    for (let start = 0; start < fileCount; start += batchSize) {
+      const end = Math.min(start + batchSize, fileCount);
+      const writes = [];
+      for (let i = start; i < end; i += 1) {
+        const dir = `mod-${i % dirs}`;
+        writes.push(fs.writeFile(path.join(root, "src", dir, `file-${i}.ts`), `export const value${i} = ${i};\n`));
+      }
+      await Promise.all(writes);
     }
-    await Promise.all(writes);
     git(root, ["add", "."]);
     git(root, ["commit", "-q", "-m", "benchmark baseline"]);
+    console.log("Baseline committed. Waiting for racy-git window to clear...");
 
     // Wait >2s so tracked entries age outside the racy window (simulating a normal repo).
     await new Promise((r) => setTimeout(r, 2200));
 
     const startMs = runCli(root, ["start", "bench", "--force"]);
+    console.log(`start completed in ${startMs} ms`);
     await fs.writeFile(path.join(root, "src", "mod-0", "file-0.ts"), "export const value0 = 999;\n");
 
     const strictMs = runCli(root, ["check", "--format", "json"], { INTENT_CONTRACT_SNAPSHOT_MODE: "strict" });
+    console.log(`check (strict) completed in ${strictMs} ms`);
     const fastMs = runCli(root, ["check", "--format", "json"], { INTENT_CONTRACT_SNAPSHOT_MODE: "fast" });
+    console.log(`check (fast) completed in ${fastMs} ms`);
     const stopMs = runCli(root, ["stop"]);
+    console.log(`stop completed in ${stopMs} ms`);
 
     console.log("");
     console.log(`Intent Contract Benchmark (${fileCount} files)`);
@@ -72,8 +87,15 @@ async function main() {
     console.log(`check (strict mode):     ${strictMs} ms`);
     console.log(`check (fast mode):       ${fastMs} ms`);
     console.log(`stop:                    ${stopMs} ms`);
+  } catch (err) {
+    console.error("Benchmark failed:", err);
+    process.exitCode = 1;
   } finally {
-    await fs.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    try {
+      await fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 250 });
+    } catch (cleanupErr) {
+      console.warn(`Warning: could not remove temp dir ${root}: ${cleanupErr.message}`);
+    }
   }
 }
 
