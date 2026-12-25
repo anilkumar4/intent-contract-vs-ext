@@ -64,7 +64,7 @@ Measured directly on `src/` (`83` TypeScript files, `18,068` lines):
 | `src/detectors/` + `architecture/` | 17 | 4,478 | Scope, symbol scope (JS/TS + Python), 8-ecosystem deps + licenses/scripts, high-risk packs, monorepo, API breaking changes, DB migrations, test weakening (JS/TS/Py/Go/Java/Kt/C#/Rust), tautological tests, `testIntegrityV2.ts`, arch drift (incl. Rust), stable-anchor `finding.ts` |
 | `src/qa/` | 5 | 445 | `testImpact.ts`, `reportDelta.ts` (LCOV/Cobertura/JUnit/Vitest/Jest JSON), `traceability.ts`, `qaMetrics.ts`, `policyTest.ts` |
 | `src/state/` | 8 | 980 | `session.ts`, `waivers.ts` (`.json` + `.intent/waivers/*.yaml`, TTL, `CODEOWNERS`), `violations.ts`, `formatViolations.ts`, `prSummary.ts`, `report.ts`, `signedReceipt.ts` (Ed25519), `history.ts` (JSONL) |
-| `src/cli/` | 2 | 640 | `index.ts` (15 commands), `sarif.ts` (SARIF 2.1.0) |
+| `src/cli/` | 2 | 640 | `index.ts` (14 commands), `sarif.ts` (SARIF 2.1.0) |
 | `src/mcp/` | 1 | 248 | `server.ts` (JSON-RPC 2.0 stdio, 6 tools) |
 | `src/config/` | 2 | 594 | `agentConfig.ts` (Cursor, Antigravity, Claude, Copilot, Codex, OpenCode, `PreToolUse`, Git hooks), `agentSync.ts` |
 | `src/ui/` | 20 | 4,657 | 4-view sidebar, Dashboard v2, Inspector v2 (bundled Mermaid), Visual Builder v2, CodeLens, QuickFix, gutter bars, Explorer badges, hover provider, `@intent` chat/LM integration, presets, file watcher, status HUD |
