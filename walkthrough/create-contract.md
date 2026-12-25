@@ -13,6 +13,8 @@ Before starting an AI coding session, declare the task boundary in `.intent/<fea
   - `new_dependencies`: Forbids adding unapproved packages.
   - `high_risk_files`: Forbids modifying CI/CD workflows, Dockerfiles, and secrets.
   - `architecture_drift`: Enforces Mermaid (`.mmd`) or Draw.io (`.drawio`) boundaries.
+  - `api_breaking_changes`: Flags breaking OpenAPI/route/schema removals.
+  - `destructive_migrations`: Flags destructive SQL/DB migration operations.
 
 You never have to hand-code YAML. Use the built-in **Visual Contract Builder**:
 

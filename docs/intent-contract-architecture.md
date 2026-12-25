@@ -44,9 +44,9 @@ The following diagram illustrates how the VS Code extension, the CLI, and the MC
 ```mermaid
 flowchart TD
     subgraph Clients["Clients and Interfaces"]
-        IDE["VS Code and Cursor UI<br/>(Activity Bar, CodeLens, Diagnostics, Diff Provider)"]
-        CLI["Headless CLI (`intent-contract`)<br/>(Start, Check, Revert, Hook, CI --base)"]
-        MCP["Model Context Protocol (MCP 2.0) Server<br/>(Cursor, Claude Code, Antigravity, Copilot)"]
+        IDE["VS Code and Cursor UI<br/>(src/extension.ts + src/extension/*, 4-view sidebar, @intent)"]
+        CLI["Headless CLI (`intent-contract`)<br/>(start, check, audit, arch init, verify-tests, report, sarif)"]
+        MCP["Model Context Protocol (JSON-RPC 2.0) Server<br/>(Cursor, Claude Code, Antigravity, Copilot)"]
         HOOKS["Git Hooks (`pre-commit`, `pre-push`)<br/>(Blocks commit/push on active contract errors)"]
     end
 
@@ -62,38 +62,40 @@ flowchart TD
         ReportGen["Compliance Report Generator<br/>(Cryptographic audit seals in .intent/reports/)"]
     end
 
-    subgraph Runtime["Shared Core Runtime (src/runtime/)"]
+    subgraph Runtime["Shared Core Engine & Runtime (src/core/ + src/runtime/)"]
+        CoreEngine["ContractEngine & SessionManager<br/>(Multi-root state, unified CLI/MCP/IDE API)"]
         Lifecycle["Session Lifecycle and State<br/>(.intent/.state.json, originalBaselineTreeHash)"]
-        ContractLoader["Contract Schema and Validator<br/>(Zod Schema, Strict YAML Parsing)"]
+        ContractLoader["3-Tier Contract Schema & Merger<br/>(policy / qa / task, Zod, Strict YAML)"]
         VerificationEngine["Verification Engine<br/>(verifyIntentContract)"]
-        Waivers["Waiver and Tamper Resistance<br/>(.intent/waivers.json)"]
+        Waivers["Waiver & Exception Policy<br/>(.intent/waivers.json & .intent/waivers/*.yaml)"]
         Violations["Violations Formatter<br/>(.intent/.violations.md)"]
     end
 
     subgraph GitEngine["Git Snapshot and Diff Engine (src/git/)"]
-        Snapshot["Snapshot Engine<br/>(Temporary Index via GIT_INDEX_FILE, git add -f)"]
-        DiffEngine["Diff Engine<br/>(git diff-tree, parallel git cat-file blob)"]
-        RevertEngine["Revert Engine<br/>(Byte-exact baseline restore)"]
+        Snapshot["Snapshot Engine & DIRC Reader<br/>(Temp GIT_INDEX_FILE, indexReader.ts fast mode)"]
+        DiffEngine["Diff Engine<br/>(git diff-tree, git cat-file --batch)"]
+        RevertEngine["Revert & Checkpoints<br/>(Byte-exact restore, checkpoints.ts)"]
         BaselineSync["Baseline Tree Updater<br/>(updateContractInBaseline via applyCandidatePaths)"]
     end
 
     subgraph Detectors["Detector Pipeline (src/detectors/)"]
         D_Scope["Scope Detector<br/>(modify, read_only, !exclusions, implicit .intent)"]
-        D_Symbol["Symbol Scope Detector<br/>(TS Compiler AST, Python AST, Qualified Symbols)"]
+        D_Symbol["Symbol Scope Detector<br/>(JS/TS AST, Python, Qualified Symbols)"]
         D_Dep["Dependencies and Supply Chain<br/>(npm, pip, go, cargo, maven, gradle, dotnet, ruby)"]
-        D_Risk["High-Risk Files<br/>(CI, IaC, K8s, Agent Rules, .env, Configurable)"]
-        D_Test["Test Weakening and Tautology<br/>(Assertion Loss, pytest.approx, Skip, @Disabled)"]
-        D_Arch["Architecture Drift<br/>(Mermaid, C4, Draw.io, TS/Py/Go/JVM/C# Imports)"]
+        D_Risk["High-Risk, API & Migrations<br/>(CI, IaC, Agent Rules, api_breaking, migrations)"]
+        D_Test["Test Weakening & Integrity v2<br/>(JS/TS, Py, Go, Java, Kt, C#, Rust, WASM hook)"]
+        D_Arch["Architecture Drift & Debt<br/>(Mermaid, C4, Draw.io, JS/TS/Py/Go/JVM/C#/Rust)"]
     end
 
     IDE --> UILayer
     UILayer --> Runtime
     UILayer --> BaselineSync
-    IDE --> Lifecycle
-    IDE --> VerificationEngine
-    CLI --> VerificationEngine
+    IDE --> CoreEngine
+    CoreEngine --> Lifecycle
+    CoreEngine --> VerificationEngine
+    CLI --> CoreEngine
     HOOKS --> CLI
-    MCP --> VerificationEngine
+    MCP --> CoreEngine
     MCP --> RevertEngine
 
     VerificationEngine --> ContractLoader
@@ -214,12 +216,8 @@ sequenceDiagram
   - **Implicit Protection**: `.intent/**` (contracts, waivers, state) and diagram files referenced by the contract are implicitly protected as read-only.
 - **Symbol-Level Scope**:
   - Restricts changes to specific functions or classes (e.g., `scope.modify_symbols: ["total", "InvoiceBuilder.total"]`).
-  - Uses the **TypeScript Compiler API** (`ts.createSourceFile`) to parse ASTs:
-    - Function declarations and expressions.
-    - Typed and untyped arrow functions: `const f = (x: T): R => {}`.
-    - Class methods, getters, setters, and constructors.
-    - Top-level constants and declarations outside functions.
-  - Supports Python AST parsing (`def`, class methods) and file-qualified symbols (`billing.ts::total`).
+  - `src/detectors/symbolScope.ts` masks comments/strings for **JavaScript/TypeScript** and **Python** (supporting qualified symbols such as `billing.ts::total`).
+  - Separately, `src/ast/tsSymbols.ts` uses the **TypeScript Compiler API** for AST-level **Restore Symbol** quick fixes.
 
 ### 6.2. Dependency & Supply-Chain Detector (`src/detectors/dependencies.ts`)
 - Triggered when `new_dependencies` is in `forbid`.
@@ -323,7 +321,7 @@ The Architecture Drift Inspector (`Intent Contract: View Architecture Drift Insp
 
 ---
 
-## 8. Model Context Protocol (MCP 2.0) Architecture & Autonomous Self-Healing
+## 8. Model Context Protocol (MCP, JSON-RPC 2.0) Architecture & Autonomous Self-Healing
 
 The Intent Contract MCP server runs as a standard stdio JSON-RPC server (`intent-contract-mcp`), allowing autonomous agents to verify their own code and self-heal hallucinations.
 

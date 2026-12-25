@@ -88,6 +88,8 @@ forbid:
   - high_risk_files
   - test_weakening
   - architecture_drift
+  - api_breaking_changes
+  - destructive_migrations
 architecture:
   diagram: "docs/system.mmd"
 allow_exceptions: true
@@ -115,8 +117,11 @@ Intent Contract can automatically inject contract boundaries into your AI toolch
   - **Claude Code**: Updates `CLAUDE.md` and `.mcp.json`.
   - **GitHub Copilot**: Writes `.github/copilot-instructions.md` and `.vscode/mcp.json`.
   - **Google Antigravity**: Configures `.agents/rules/intent-contract.md` and `.agents/mcp_config.json`.
+  - **OpenAI Codex CLI**: Updates `AGENTS.md`.
+  - **OpenCode**: Generates `.opencode/rules/intent-contract.md`.
+  - **Claude Code PreToolUse Advisory Hook**: Configures `.claude/settings.local.json` to warn before editing read-only files.
   - **Dynamic Agent Prompt Hot-Sync**: Automatically injects active contract constraints into Cursor, Claude Code, GitHub Copilot, and Google Antigravity instruction files during active sessions and clears them cleanly on session termination.
-  - **Model Context Protocol (MCP 2.0)**: Persistent JSON-RPC stdio server (`mcp-server.js`) exposing autonomous agent tools:
+  - **Model Context Protocol (MCP, JSON-RPC 2.0)**: Persistent JSON-RPC stdio server (`mcp-server.js`) exposing autonomous agent tools:
     - `get_active_contract`: Read locked contract rules and allowed symbols.
     - `verify_intent_contract`: Run complete verification with findings and structured remediation text.
     - `get_remediation_instructions`: Return step-by-step actionable instructions for agent self-correction.
@@ -139,7 +144,7 @@ The agent writes code, creates files, and runs tests.
 
 ### Step 5: Real-Time Non-Blocking Triage & Observability
 
-Intent Contract runs non-blocking verification on every keystroke and save (~600–900 ms latency):
+Intent Contract runs non-blocking verification asynchronously on debounced file-system events and editor saves (default `300 ms` debounce; `DIRC` v2/v3 `fast` mode stays `~2.0 s` even on `1k`–`10k`-file synthetic repos):
 
 1. **Mission Control Dashboard**:
    Open `Intent Contract: Open Mission Control Dashboard` for live radar scorecards across Scope Adherence, Test Fidelity, Dependencies, and Architecture Drift, with 1-click corrective prompt generation, out-of-scope reverts, and compliance report exporting.
@@ -204,11 +209,12 @@ Once verified and committed:
 | Detector | What It Inspects | Why It Matters for AI Coding |
 |---|---|---|
 | **Path Scope** | `scope.modify`, `scope.read_only`, `.gitignore` | Prevents agents from touching shared configuration, CI/CD workflows, or unrelated feature domains. |
-| **Symbol Scope** | AST parser for TypeScript, JavaScript, Python, Go | Restricts modifications down to specific functions or classes. Changes inside allowed functions (local variables, inner loops) are permitted; modifications to other symbols produce errors. |
-| **Test Weakening** | AST comparison of test files (Jest, Vitest, Mocha, PyTest, Go `testing`) | Prevents agents from "faking green" by deleting assertions, downgrading `.toBe()` to `.toBeTruthy()`, skipping tests (`it.skip`), or writing tautological assertions (`expect(true).toBe(true)`). |
-| **Dependency Guard** | `package.json`, `requirements.txt`, `go.mod`, `Cargo.toml`, etc. | Flags hallucinated package installations and detects missing lockfile synchronizations across 8 major package ecosystems. |
-| **High-Risk Files** | Cryptographic keys, secrets, `.env`, workflows, root configurations | Stops agents from inadvertently committing secrets or altering deployment manifests. |
-| **Architecture Drift** | Mermaid (`.mmd`) and Draw.io (`.drawio`) diagrams | Parses architectural directional dependencies and flags prohibited cross-boundary imports. |
+| **Symbol Scope** | AST/symbol parser for TypeScript, JavaScript, and Python | Restricts modifications down to specific functions or classes. Changes inside allowed functions (local variables, inner loops) are permitted; modifications to other symbols produce errors. |
+| **Test Weakening & Integrity v2** | JS/TS (TS Compiler API), Python, Go, Java, Kotlin, C#, Rust (+ optional local `web-tree-sitter` `.wasm`) | Prevents agents from "faking green" by deleting assertions, downgrading `.toBe()` to `.toBeTruthy()`, skipping tests (`it.skip`, `@Disabled`, `t.Skip`), writing tautologies, or masking flakes. |
+| **Dependency Guard** | `package.json`, `requirements.txt`, `go.mod`, `Cargo.toml`, etc. | Flags hallucinated package installations, banned/license policies, and missing lockfile synchronizations across 8 major package ecosystems. |
+| **High-Risk Files** | Cryptographic keys, secrets, `.env`, workflows, root configurations | Stops agents from inadvertently committing secrets or altering deployment manifests (plus named `high_risk.packs`). |
+| **Architecture Drift** | Mermaid (`.mmd`) and Draw.io (`.drawio`) diagrams | Parses architectural directional dependencies and flags prohibited cross-boundary imports across JS/TS, Python, Go, Java, Kotlin, C#, and Rust. |
+| **API & Migration Safety** | OpenAPI/routes/schemas & SQL/DB migration scripts | Flags breaking public API/schema removals (`api_breaking_changes`) and destructive migrations (`destructive_migrations`). |
 | **Policy Integrity** | Baseline `.intent/**` tree objects | Prevents agents from self-approving by tampering with the contract or injecting unauthorized waivers. |
 
 ---
@@ -228,6 +234,9 @@ Select **Claude Code** from the configuration command to update `CLAUDE.md` and 
 ### 4. GitHub Copilot Setup
 Select **Copilot** to generate `.github/copilot-instructions.md` and `.vscode/mcp.json`. Copilot Chat and agent workspaces will enforce task constraints during code generation.
 
+### 5. Codex CLI, OpenCode & Claude PreToolUse Hook
+Optionally enable **OpenAI Codex CLI** (`AGENTS.md`), **OpenCode** (`.opencode/rules/intent-contract.md`), and the **Claude Code `PreToolUse` Advisory Hook** (`.claude/settings.local.json`, backed by `intent-contract check-path`).
+
 ---
 
 ## Command Quick Reference
@@ -236,14 +245,23 @@ Select **Copilot** to generate `.github/copilot-instructions.md` and `.vscode/mc
 | CLI Command | Action |
 |---|---|
 | `intent-contract start <contract> [--force]` | Capture baseline Git tree snapshot and begin contract session. |
-| `intent-contract check [--base <ref>] [--contract <path>] [--format text\|json\|github]` | Run all detectors against current working copy or Git reference. |
+| `intent-contract check [--base <ref>] [--contract <path>] [--format text\|json\|github\|sarif]` | Run all detectors against current working copy or Git reference. |
 | `intent-contract check --index` | Verify candidate tree staged in Git index (`pre-commit`). |
 | `intent-contract check --revision <sha>` | Verify exact commit object being pushed (`pre-push`). |
-| `intent-contract report [--output <path>]` | Generate compliance report; appends to `$GITHUB_STEP_SUMMARY` in CI. |
+| `intent-contract check-path <file> [--format json]` | Pre-edit advisory scope check for agent hooks (`PreToolUse`). |
+| `intent-contract audit [--policy <path>] [--save-baseline <path>] [--format text\|json\|sarif]` | Full-repo architecture audit and `.intent/arch-debt.json` ratchet. |
+| `intent-contract arch init [--format mermaid\|drawio] [--depth <n>] [--output <path>]` | Generate architecture diagram from real codebase imports. |
+| `intent-contract verify-tests --baseline <report> --current <report> [--min-coverage <pct>]` | Gate test-count/skip/coverage regressions across LCOV, Cobertura, JUnit, and Vitest/Jest JSON. |
+| `intent-contract test-policy [<fixture>] [--format text\|json]` | Run policy self-tests (`.intent/policy.test.yaml`). |
+| `intent-contract checkpoint <save\|list\|rollback> [name]` | Save, list, or roll back to baseline checkpoints. |
+| `intent-contract report [--output <path>] [--badge <path>] [--pr-comment <path>] [--sign-key <ed25519.pem>]` | Generate compliance report, SVG badge, PR comment, or Ed25519 signed receipt. |
+| `intent-contract report --verify <receipt.json> [--public-key <pub.pem>]` | Verify an Ed25519 signed compliance receipt. |
+| `intent-contract history [--format text\|json]` | Inspect opt-in local drift history (`.intent/history.jsonl`). |
 | `intent-contract revert <file>` | Revert workspace file back to baseline snapshot. |
 | `intent-contract hook install` | Install `.git/hooks/pre-commit` and `pre-push` verification hooks. |
 | `intent-contract guide` | Print summary and link to this Vibe Coding Guide. |
 | `intent-contract stop` | Stop active session and clear baseline snapshot reference. |
+| `intent-contract --workspace <repo-path> <command>` | Run any CLI command against a specific repository path. |
 
 ### VS Code UI Commands
 | VS Code Command | Action |
