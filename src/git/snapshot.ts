@@ -1,10 +1,16 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { gitText, optionalHeadSha } from "./cli";
+import { gitStdin, gitText, optionalHeadSha } from "./cli";
 import { toRepoPath } from "../util/paths";
 import { highRiskRule } from "../detectors/highRisk";
 import { matchesPatterns } from "../detectors/scope";
+
+export type SnapshotMode = "strict" | "fast";
+
+export interface SnapshotOptions {
+  mode?: SnapshotMode;
+}
 
 export interface BaselineSnapshot {
   baselineTreeHash: string;
@@ -51,14 +57,21 @@ async function retryGitText(root: string, args: string[], env?: Record<string, s
   return gitText(root, args, env);
 }
 
-export async function createWorkingTreeSnapshot(root: string, readOnlyPatterns: string[] = []): Promise<string> {
+export async function createWorkingTreeSnapshot(
+  root: string,
+  readOnlyPatterns: string[] = [],
+  options: SnapshotOptions = {}
+): Promise<string> {
+  const mode: SnapshotMode = options.mode ?? (process.env.INTENT_CONTRACT_SNAPSHOT_MODE === "fast" ? "fast" : "strict");
   const temporaryDirectory = await fs.mkdtemp(path.join(os.tmpdir(), "intent-contract-index-"));
   const temporaryIndexPath = path.join(temporaryDirectory, "index");
   const indexPath = await getIndexPath(root);
   try {
     const env = { GIT_INDEX_FILE: temporaryIndexPath };
     let indexCopied = false;
+    let indexStat: Awaited<ReturnType<typeof fs.stat>> | undefined;
     try {
+      indexStat = await fs.stat(indexPath);
       await fs.copyFile(indexPath, temporaryIndexPath);
       indexCopied = true;
     } catch (error) {
@@ -66,13 +79,19 @@ export async function createWorkingTreeSnapshot(root: string, readOnlyPatterns: 
       await retryGitText(root, ["read-tree", "--empty"], env);
     }
     if (indexCopied) {
-      // Clear inherited stat-cache metadata (mtime/size) so same-timestamp, same-length edits
-      // are never skipped by Git's racy-git check after copyFile updates temporaryIndexPath's mtime.
-      try {
-        const indexTree = (await retryGitText(root, ["write-tree"], env)).trim();
-        await retryGitText(root, ["read-tree", indexTree], env);
-      } catch {
-        await retryGitText(root, ["read-tree", "--empty"], env);
+      if (mode === "fast" && indexStat) {
+        // Fast mode preserves the copied stat cache for editor auto-check responsiveness
+        // while keeping the copied index's mtime aligned with the real index for racy checks.
+        await fs.utimes(temporaryIndexPath, indexStat.atime, indexStat.mtime).catch(() => {});
+      } else {
+        // Strict mode clears inherited stat-cache metadata (mtime/size) so same-timestamp,
+        // same-length edits are never skipped by Git's racy-git check.
+        try {
+          const indexTree = (await retryGitText(root, ["write-tree"], env)).trim();
+          await retryGitText(root, ["read-tree", indexTree], env);
+        } catch {
+          await retryGitText(root, ["read-tree", "--empty"], env);
+        }
       }
     }
     await retryGitText(root, ["add", "-A", "--", "."], env);
@@ -118,21 +137,25 @@ export async function createWorkingTreeSnapshot(root: string, readOnlyPatterns: 
 }
 
 export async function createIndexCandidateTree(root: string, baseTree: string, baseSha: string | null): Promise<string> {
-  const changedPaths = baseSha
-    ? await gitText(root, ["diff", "--cached", "--name-only", "-z", "--no-renames", baseSha, "--"])
-    : await gitText(root, ["ls-files", "--cached", "-z"]);
-  const unmerged = await gitText(root, ["ls-files", "--unmerged", "-z"]);
-  if (unmerged) throw new Error("Cannot verify the staged index while merge conflicts remain.");
-
-  return applyCandidatePaths(root, baseTree, changedPaths, async (file) => {
-    const output = await gitText(root, ["ls-files", "--stage", "-z", "--", file]);
-    const record = output.split("\0").find(Boolean);
-    if (!record) return undefined;
+  const [changedPaths, stageOutput] = await Promise.all([
+    baseSha
+      ? gitText(root, ["diff", "--cached", "--name-only", "-z", "--no-renames", baseSha, "--"])
+      : gitText(root, ["ls-files", "--cached", "-z"]),
+    gitText(root, ["ls-files", "--stage", "-z"])
+  ]);
+  const staged = new Map<string, { mode: string; objectId: string }>();
+  for (const record of stageOutput.split("\0")) {
+    if (!record) continue;
     const tab = record.indexOf("\t");
+    if (tab < 0) continue;
     const [mode, objectId, stage] = record.slice(0, tab).split(" ");
-    if (stage !== "0") throw new Error(`Cannot verify staged path ${file} because it has unresolved index entries.`);
-    return { mode, objectId };
-  });
+    const file = record.slice(tab + 1);
+    if (stage !== "0") {
+      throw new Error("Cannot verify the staged index while merge conflicts remain.");
+    }
+    staged.set(file, { mode, objectId });
+  }
+  return applyCandidatePaths(root, baseTree, changedPaths, (file) => staged.get(file));
 }
 
 export async function createRevisionCandidateTree(
@@ -141,18 +164,22 @@ export async function createRevisionCandidateTree(
   baseSha: string | null,
   revision: string
 ): Promise<string> {
-  const changedPaths = baseSha
-    ? await gitText(root, ["diff", "--name-only", "-z", "--no-renames", baseSha, revision, "--"])
-    : await gitText(root, ["ls-tree", "-r", "-z", "--name-only", revision]);
-
-  return applyCandidatePaths(root, baseTree, changedPaths, async (file) => {
-    const output = await gitText(root, ["ls-tree", "-z", revision, "--", file]);
-    const record = output.split("\0").find(Boolean);
-    if (!record) return undefined;
+  const [changedPaths, treeOutput] = await Promise.all([
+    baseSha
+      ? gitText(root, ["diff", "--name-only", "-z", "--no-renames", baseSha, revision, "--"])
+      : gitText(root, ["ls-tree", "-r", "-z", "--name-only", revision]),
+    gitText(root, ["ls-tree", "-r", "-z", revision])
+  ]);
+  const entries = new Map<string, { mode: string; objectId: string }>();
+  for (const record of treeOutput.split("\0")) {
+    if (!record) continue;
     const tab = record.indexOf("\t");
+    if (tab < 0) continue;
     const [mode, , objectId] = record.slice(0, tab).split(" ");
-    return { mode, objectId };
-  });
+    const file = record.slice(tab + 1);
+    entries.set(file, { mode, objectId });
+  }
+  return applyCandidatePaths(root, baseTree, changedPaths, (file) => entries.get(file));
 }
 
 export async function materializeTree(root: string, treeHash: string): Promise<{ root: string; dispose: () => Promise<void> }> {
@@ -175,7 +202,7 @@ async function applyCandidatePaths(
   root: string,
   baseTree: string,
   rawPaths: string,
-  readEntry: (file: string) => Promise<{ mode: string; objectId: string } | undefined>
+  readEntry: (file: string) => { mode: string; objectId: string } | undefined
 ): Promise<string> {
   const temporaryDirectory = await fs.mkdtemp(path.join(os.tmpdir(), "intent-contract-candidate-"));
   const indexPath = path.join(temporaryDirectory, "index");
@@ -183,13 +210,16 @@ async function applyCandidatePaths(
   try {
     await retryGitText(root, ["read-tree", baseTree], env);
     const paths = [...new Set(rawPaths.split("\0").filter(Boolean))];
-    for (const file of paths) {
-      const entry = await readEntry(file);
-      if (!entry) {
-        await retryGitText(root, ["update-index", "--force-remove", "--", file], env);
-      } else {
-        await retryGitText(root, ["update-index", "--add", "--cacheinfo", entry.mode, entry.objectId, file], env);
-      }
+    if (paths.length > 0) {
+      const zeroSha = "0000000000000000000000000000000000000000";
+      const lines = paths.map((file) => {
+        const entry = readEntry(file);
+        if (!entry) {
+          return `0 ${zeroSha}\t${file}\0`;
+        }
+        return `${entry.mode} ${entry.objectId}\t${file}\0`;
+      });
+      await gitStdin(root, ["update-index", "-z", "--index-info"], lines.join(""), env);
     }
     return (await retryGitText(root, ["write-tree"], env)).trim();
   } finally {
@@ -203,7 +233,7 @@ export async function updateContractInBaseline(
   contractRepoPath: string,
   blobSha: string
 ): Promise<string> {
-  return applyCandidatePaths(root, baseTree, contractRepoPath, async () => ({
+  return applyCandidatePaths(root, baseTree, contractRepoPath, () => ({
     mode: "100644",
     objectId: blobSha
   }));

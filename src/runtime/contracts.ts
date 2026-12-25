@@ -3,8 +3,10 @@ import path from "node:path";
 import { parse } from "yaml";
 import { discoverContracts, loadContract, parseContract } from "../contract/loader";
 import { ensureIntentMetadataIgnored } from "../contract/template";
-import { detectFindingsForWorkspace } from "../detectors";
-import type { Contract, Finding, ParsedDiff } from "../detectors/types";
+import { detectFindingsForWorkspaceDetailed } from "../detectors";
+import type { ArchitectureAnalysis } from "../detectors/architectureDrift";
+import type { Contract } from "../contract/schema";
+import type { Finding, ParsedDiff } from "../detectors/types";
 import { diffTrees } from "../git/diff";
 import { gitBuffer, gitText } from "../git/cli";
 import {
@@ -13,11 +15,12 @@ import {
   createRevisionCandidateTree,
   createWorkingTreeSnapshot,
   materializeTree,
-  releaseBaseline
+  releaseBaseline,
+  type SnapshotMode
 } from "../git/snapshot";
 import { revertFileToBaseline } from "../git/revert";
 import { readSession, removeSession, writeSession, type ContractSession } from "../state/session";
-import { readWaiversForContract } from "../state/waivers";
+import { filterActiveFindings, readWaiversForContract, type Waiver } from "../state/waivers";
 import { formatFindingsForAgent } from "../state/formatViolations";
 import { writeViolationSummary } from "../state/violations";
 import { toRepoPath } from "../util/paths";
@@ -29,15 +32,35 @@ export interface ContractSummary {
   session: ContractSession;
 }
 
+export interface CheckTimings {
+  snapshotMs: number;
+  diffMs: number;
+  detectMs: number;
+  totalMs: number;
+}
+
+export interface VerificationOptions {
+  base?: string;
+  contractPath?: string;
+  index?: boolean;
+  revision?: string;
+  snapshotMode?: SnapshotMode;
+}
+
 export interface VerificationResult {
   passed: boolean;
   errorCount: number;
   warningCount: number;
   findings: Finding[];
+  allFindings: Finding[];
+  waivers: Map<string, Waiver>;
   remediationInstructions: string;
   diff: ParsedDiff;
   contract: Contract;
   policyTree: string;
+  currentTree: string;
+  architectureAnalysis: ArchitectureAnalysis;
+  timings: CheckTimings;
 }
 
 export async function getActiveContract(root: string): Promise<ContractSummary> {
@@ -51,8 +74,9 @@ export async function getActiveContract(root: string): Promise<ContractSummary> 
 
 export async function verifyIntentContract(
   root: string,
-  options: { base?: string; contractPath?: string; index?: boolean; revision?: string } = {}
+  options: VerificationOptions = {}
 ): Promise<VerificationResult> {
+  const totalStart = Date.now();
   if (options.index && options.revision) throw new Error("--index and --revision cannot be used together.");
   let session = await readSession(root);
   if (session) session = await ensurePolicyBaselineRef(root, session);
@@ -75,6 +99,7 @@ export async function verifyIntentContract(
   const contractYaml = (await gitBuffer(root, ["cat-file", "blob", policyTree + ":" + contractFile])).toString("utf8");
   const contract = parseContract(contractYaml, contractFile);
 
+  const snapshotStart = Date.now();
   const currentTree = options.index
     ? await createIndexCandidateTree(root, policyTree, session?.headSha ?? null)
     : options.revision
@@ -84,17 +109,35 @@ export async function verifyIntentContract(
         session?.headSha ?? null,
         (await gitText(root, ["rev-parse", "--verify", "--end-of-options", options.revision + "^{commit}"])).trim()
       )
-      : await createWorkingTreeSnapshot(root, contract.scope.read_only);
+      : await createWorkingTreeSnapshot(root, contract.scope.read_only, { mode: options.snapshotMode });
+  const snapshotMs = Date.now() - snapshotStart;
+
+  const diffStart = Date.now();
   const diff = await diffTrees(root, policyTree, currentTree);
+  const diffMs = Date.now() - diffStart;
+
+  const detectStart = Date.now();
   const candidateCheckout = options.index || options.revision ? await materializeTree(root, currentTree) : undefined;
   let allFindings: Finding[];
+  let architectureAnalysis: ArchitectureAnalysis;
   try {
-    allFindings = await detectFindingsForWorkspace(root, policyTree, diff, contract, contractFile, candidateCheckout?.root ?? root);
+    const detailed = await detectFindingsForWorkspaceDetailed(
+      root,
+      policyTree,
+      diff,
+      contract,
+      contractFile,
+      candidateCheckout?.root ?? root
+    );
+    allFindings = detailed.findings;
+    architectureAnalysis = detailed.architectureAnalysis;
   } finally {
     await candidateCheckout?.dispose();
   }
+  const detectMs = Date.now() - detectStart;
+
   const waivers = await readWaiversForContract(root, contract.allow_exceptions);
-  const findings = allFindings.filter((finding) => !waivers.has(finding.id));
+  const findings = filterActiveFindings(allFindings, waivers);
   try {
     await writeViolationSummary(root, allFindings, waivers);
   } catch {
@@ -107,10 +150,20 @@ export async function verifyIntentContract(
     errorCount,
     warningCount,
     findings,
+    allFindings,
+    waivers,
     remediationInstructions: formatFindingsForAgent(findings),
     diff,
     contract,
-    policyTree
+    policyTree,
+    currentTree,
+    architectureAnalysis,
+    timings: {
+      snapshotMs,
+      diffMs,
+      detectMs,
+      totalMs: Date.now() - totalStart
+    }
   };
 }
 
@@ -205,15 +258,20 @@ export async function stopIntentContract(root: string): Promise<void> {
   });
 }
 
-async function withRepoLock<T>(root: string, fn: () => Promise<T>): Promise<T> {
+export async function withRepoLock<T>(root: string, fn: () => Promise<T>): Promise<T> {
   const lockDir = path.join(root, ".git");
   await fs.mkdir(lockDir, { recursive: true });
   const lockFile = path.join(lockDir, "intent-contract.lock");
-  const maxAttempts = 120;
+  const envTimeout = Number(process.env.INTENT_CONTRACT_LOCK_TIMEOUT_MS);
+  const timeoutMs = Number.isFinite(envTimeout) && envTimeout > 0 ? envTimeout : 15_000;
+  const staleMs = Math.max(timeoutMs * 2, 30_000);
+  const deadline = Date.now() + timeoutMs;
+  let attempt = 0;
   let handle: fs.FileHandle | undefined;
-  for (let i = 0; i < maxAttempts; i++) {
+  while (Date.now() < deadline) {
     try {
       handle = await fs.open(lockFile, "wx");
+      await handle.writeFile(JSON.stringify({ pid: process.pid, startedAt: Date.now() }), "utf8").catch(() => {});
       break;
     } catch (err: unknown) {
       if (
@@ -223,19 +281,40 @@ async function withRepoLock<T>(root: string, fn: () => Promise<T>): Promise<T> {
         ["EEXIST", "EPERM", "EBUSY", "EACCES"].includes((err as { code: string }).code)
       ) {
         try {
-          const stat = await fs.stat(lockFile);
-          if (Date.now() - stat.mtimeMs > 10000) {
+          let isStale = false;
+          const raw = await fs.readFile(lockFile, "utf8").catch(() => "");
+          if (raw) {
+            try {
+              const info = JSON.parse(raw) as { pid?: number; startedAt?: number };
+              if (typeof info.pid === "number" && !isProcessAlive(info.pid)) {
+                isStale = true;
+              } else if (typeof info.startedAt === "number" && Date.now() - info.startedAt > staleMs) {
+                isStale = true;
+              }
+            } catch {
+              const stat = await fs.stat(lockFile);
+              if (Date.now() - stat.mtimeMs > staleMs) isStale = true;
+            }
+          } else {
+            const stat = await fs.stat(lockFile);
+            if (Date.now() - stat.mtimeMs > staleMs) isStale = true;
+          }
+          if (isStale) {
             await fs.unlink(lockFile).catch(() => {});
+            continue;
           }
         } catch {}
-        await new Promise((r) => setTimeout(r, 50));
+        const baseDelay = Math.min(150, 25 * Math.pow(1.4, attempt));
+        const jitter = Math.random() * 20;
+        attempt += 1;
+        await new Promise((r) => setTimeout(r, Math.round(baseDelay + jitter)));
         continue;
       }
       throw err;
     }
   }
   if (!handle) {
-    throw new Error("Could not acquire lock on .git/intent-contract.lock (timed out)");
+    throw new Error(`Could not acquire lock on .git/intent-contract.lock (timed out after ${timeoutMs}ms)`);
   }
   try {
     return await fn();
@@ -244,6 +323,15 @@ async function withRepoLock<T>(root: string, fn: () => Promise<T>): Promise<T> {
       await handle.close();
       await fs.unlink(lockFile);
     } catch {}
+  }
+}
+
+function isProcessAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err: unknown) {
+    return typeof err === "object" && err !== null && "code" in err && (err as { code: string }).code === "EPERM";
   }
 }
 
@@ -267,28 +355,89 @@ async function pruneOrphanBaselineRefs(root: string, activeRefs: Set<string>): P
   }
 }
 
-export async function revertOutOfScopeFiles(root: string, files?: string[]): Promise<string[]> {
+export interface RevertOutOfScopeResult {
+  reverted: string[];
+  skippedNonScopeFiles: string[];
+}
+
+export interface OutOfScopePreview {
+  scopeFiles: string[];
+  skippedNonScopeFiles: string[];
+}
+
+function isScopeViolation(finding: Finding): boolean {
+  return finding.detector === "scope" && (finding.rule === "outside_modify" || finding.rule === "read_only");
+}
+
+async function analyzeActiveScopeFiles(root: string) {
   const existing = await readSession(root);
   if (!existing) throw new Error("No active Intent Contract session was found.");
   const session = await ensurePolicyBaselineRef(root, existing);
-  const summary = await getActiveContract(root);
+  const repoPath = normalizeContractPath(session.activeContract, root);
   const policyTree = policyTreeHash(session);
-  const currentTree = await createWorkingTreeSnapshot(root, summary.contract.scope.read_only);
+  const contractYaml = (await gitBuffer(root, ["cat-file", "blob", policyTree + ":" + repoPath])).toString("utf8");
+  const contract = parseContract(contractYaml, repoPath);
+  const currentTree = await createWorkingTreeSnapshot(root, contract.scope.read_only);
   const diff = await diffTrees(root, policyTree, currentTree);
-  const allFindings = await detectFindingsForWorkspace(root, policyTree, diff, summary.contract, summary.path);
-  const violatingFiles = new Set(allFindings.map((finding) => finding.file));
+  const { findings: allFindings } = await detectFindingsForWorkspaceDetailed(root, policyTree, diff, contract, repoPath);
+  const waivers = await readWaiversForContract(root, contract.allow_exceptions);
+  const activeFindings = filterActiveFindings(allFindings, waivers);
+
+  const scopeFiles = new Set<string>();
+  const nonScopeFiles = new Set<string>();
+  for (const finding of activeFindings) {
+    if (isScopeViolation(finding)) {
+      scopeFiles.add(finding.file);
+    } else {
+      nonScopeFiles.add(finding.file);
+    }
+  }
+  for (const file of scopeFiles) {
+    nonScopeFiles.delete(file);
+  }
+  return { policyTree, diff, scopeFiles, nonScopeFiles };
+}
+
+export async function previewOutOfScopeRevert(root: string): Promise<OutOfScopePreview> {
+  const { scopeFiles, nonScopeFiles } = await analyzeActiveScopeFiles(root);
+  return {
+    scopeFiles: [...scopeFiles].sort(),
+    skippedNonScopeFiles: [...nonScopeFiles].sort()
+  };
+}
+
+export async function revertOutOfScopeFilesDetailed(root: string, files?: string[]): Promise<RevertOutOfScopeResult> {
+  const { policyTree, diff, scopeFiles, nonScopeFiles } = await analyzeActiveScopeFiles(root);
   const requested = files?.map((file) => normalizeContractPath(file, root));
   if (requested) {
-    const invalid = requested.filter((file) => !violatingFiles.has(file));
-    if (invalid.length > 0) throw new Error("These files do not have active scope violations: " + invalid.join(", "));
+    const invalid = requested.filter((file) => !scopeFiles.has(file));
+    if (invalid.length > 0) {
+      throw new Error("These files do not have active scope violations: " + invalid.join(", "));
+    }
   }
-  const selected = requested ?? [...violatingFiles];
+  const selected = [...new Set(requested ?? [...scopeFiles])].sort();
+  const revertedChanges = new Set<string>();
+  const reverted: string[] = [];
   for (const file of selected) {
     const change = diff.changes.find((item) => item.file === file || item.oldFile === file || item.newFile === file);
     if (!change) continue;
+    const changeKey = `${change.status}:${change.oldFile ?? ""}:${change.newFile ?? ""}:${change.file}`;
+    if (revertedChanges.has(changeKey)) {
+      reverted.push(file);
+      continue;
+    }
     await revertFileToBaseline(root, policyTree, change);
+    revertedChanges.add(changeKey);
+    reverted.push(file);
   }
-  return selected;
+  return {
+    reverted,
+    skippedNonScopeFiles: [...nonScopeFiles].sort()
+  };
+}
+
+export async function revertOutOfScopeFiles(root: string, files?: string[]): Promise<string[]> {
+  return (await revertOutOfScopeFilesDetailed(root, files)).reverted;
 }
 
 export async function revertIntentFile(root: string, file: string): Promise<void> {

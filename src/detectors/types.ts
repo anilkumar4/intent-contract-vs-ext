@@ -4,6 +4,8 @@ export type ChangeStatus = "A" | "M" | "D" | "R" | "C" | "T" | "U";
 
 export interface Finding {
   id: string;
+  legacyId?: string;
+  evidenceHash?: string;
   detector: DetectorId;
   rule?: string;
   severity: Severity;
@@ -32,6 +34,8 @@ export interface Contract {
     exclude?: string[];
   };
   forbid: Array<"new_dependencies" | "test_weakening" | "high_risk_files" | "architecture_drift">;
+  ignore?: string[];
+  severity_overrides?: Record<string, Severity>;
   allow_exceptions: boolean;
 }
 

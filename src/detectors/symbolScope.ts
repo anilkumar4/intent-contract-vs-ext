@@ -41,7 +41,8 @@ export function detectSymbolScope(changes: FileChange[], contract: Contract): Fi
         "symbol_scope", file, "symbol_not_allowed", evidence.evidence, "error",
         `Changed symbol "${name}" is not listed in scope.modify_symbols`,
         evidence.line,
-        `Revert changes to ${name} or add it to scope.modify_symbols after obtaining approval to expand the symbol scope.`
+        `Revert changes to ${name} or add it to scope.modify_symbols after obtaining approval to expand the symbol scope.`,
+        name
       ));
     }
   }

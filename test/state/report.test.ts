@@ -57,7 +57,7 @@ describe("Session compliance report generator", () => {
       expect(content).toContain("src/auth/jwt.ts");
       expect(content).toContain("src/auth/types.ts");
       expect(content).toContain("Zero assertion deletions, matcher downgrades, or skipped tests");
-      expect(content).toContain("Cryptographic Audit Seal");
+      expect(content).toContain("Baseline Integrity Reference");
     } finally {
       await fs.rm(root, { recursive: true, force: true });
     }

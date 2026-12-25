@@ -1,3 +1,4 @@
+import picomatch from "picomatch";
 import type { Contract, Finding, ParsedDiff } from "./types";
 import { detectDependencies } from "./dependencies";
 import { detectHighRiskFiles } from "./highRisk";
@@ -5,19 +6,71 @@ import { detectScope } from "./scope";
 import { detectSymbolScope } from "./symbolScope";
 import { detectTautologicalTests } from "./tautologicalTests";
 import { detectTestWeakening } from "./testWeakening";
-import { detectArchitectureDrift } from "./architectureDrift";
+import { analyzeArchitectureDrift, type ArchitectureAnalysis } from "./architectureDrift";
+import { isPureAgentSyncChange } from "../config/agentSync";
+
+export interface DetailedWorkspaceDetection {
+  findings: Finding[];
+  architectureAnalysis: ArchitectureAnalysis;
+}
+
+export function applyContractPolicyAdjustments(findings: Finding[], contract: Contract): Finding[] {
+  let result = findings;
+  if (contract.ignore && contract.ignore.length > 0) {
+    result = result.filter((f) => {
+      const normalized = f.file.replace(/\\/g, "/");
+      return !contract.ignore!.some((pattern) =>
+        picomatch.isMatch(normalized, pattern.replace(/\\/g, "/"), { dot: true })
+      );
+    });
+  }
+  if (contract.severity_overrides && Object.keys(contract.severity_overrides).length > 0) {
+    result = result.map((finding) => {
+      const ruleOverride = finding.rule ? contract.severity_overrides![finding.rule] : undefined;
+      const override = ruleOverride ?? contract.severity_overrides![finding.detector];
+      if (override === "error" || override === "warning") {
+        return { ...finding, severity: override };
+      }
+      return finding;
+    });
+  }
+  return result;
+}
 
 export function detectFindings(diff: ParsedDiff, contract: Contract): Finding[] {
-  return [
-    ...detectScope(diff.changes, contract),
-    ...detectSymbolScope(diff.changes, contract),
-    ...detectDependencies(diff.changes, contract),
-    ...detectHighRiskFiles(diff.changes, contract),
+  const effectiveChanges = diff.changes.filter((change) =>
+    !isPureAgentSyncChange(change.newFile ?? change.file, change.status, change.beforeContent, change.afterContent, contract)
+  );
+  const rawFindings = [
+    ...detectScope(effectiveChanges, contract),
+    ...detectSymbolScope(effectiveChanges, contract),
+    ...detectDependencies(effectiveChanges, contract),
+    ...detectHighRiskFiles(effectiveChanges, contract),
     ...(contract.forbid.includes("test_weakening") ? [
-      ...detectTestWeakening(diff.changes),
-      ...detectTautologicalTests(diff.changes)
+      ...detectTestWeakening(effectiveChanges),
+      ...detectTautologicalTests(effectiveChanges)
     ] : [])
-  ].sort((a, b) => a.file.localeCompare(b.file) || a.detector.localeCompare(b.detector) || a.id.localeCompare(b.id));
+  ];
+  return applyContractPolicyAdjustments(rawFindings, contract)
+    .sort((a, b) => a.file.localeCompare(b.file) || a.detector.localeCompare(b.detector) || a.id.localeCompare(b.id));
+}
+
+export async function detectFindingsForWorkspaceDetailed(
+  root: string,
+  policyTree: string,
+  diff: ParsedDiff,
+  contract: Contract,
+  contractFile?: string,
+  resolutionRoot = root
+): Promise<DetailedWorkspaceDetection> {
+  const architectureAnalysis = await analyzeArchitectureDrift(root, policyTree, diff, contract, contractFile, resolutionRoot);
+  const findings = [
+    ...detectFindings(diff, contract),
+    ...applyContractPolicyAdjustments(architectureAnalysis.findings, contract)
+  ];
+  const deduped = [...new Map(findings.map((finding) => [finding.id, finding])).values()]
+    .sort((a, b) => a.file.localeCompare(b.file) || a.detector.localeCompare(b.detector) || a.id.localeCompare(b.id));
+  return { findings: deduped, architectureAnalysis };
 }
 
 export async function detectFindingsForWorkspace(
@@ -28,10 +81,5 @@ export async function detectFindingsForWorkspace(
   contractFile?: string,
   resolutionRoot = root
 ): Promise<Finding[]> {
-  const findings = [
-    ...detectFindings(diff, contract),
-    ...await detectArchitectureDrift(root, policyTree, diff, contract, contractFile, resolutionRoot)
-  ];
-  return [...new Map(findings.map((finding) => [finding.id, finding])).values()]
-    .sort((a, b) => a.file.localeCompare(b.file) || a.detector.localeCompare(b.detector) || a.id.localeCompare(b.id));
+  return (await detectFindingsForWorkspaceDetailed(root, policyTree, diff, contract, contractFile, resolutionRoot)).findings;
 }

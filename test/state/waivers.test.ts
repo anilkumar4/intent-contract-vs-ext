@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { readWaivers, readWaiversForContract, addWaiver } from "../../src/state/waivers";
+import { readWaivers, readWaiversForContract, addWaiver, isWaiverActive, filterActiveFindings } from "../../src/state/waivers";
 
 const temporaryDirectories: string[] = [];
 
@@ -96,6 +96,21 @@ describe("waivers management", () => {
     const allWaivers = await readWaiversForContract(root, true, true);
     expect(allWaivers.has("expired-finding")).toBe(true);
     expect(allWaivers.has("active-finding")).toBe(true);
+  });
+
+  it("fails closed on unparseable expires_at timestamps", () => {
+    const invalidWaiver = {
+      id: "corrupt-expiry",
+      reason: "Bad date",
+      timestamp: new Date().toISOString(),
+      expires_at: "not-a-valid-date"
+    };
+    expect(isWaiverActive(invalidWaiver)).toBe(false);
+    const filtered = filterActiveFindings(
+      [{ id: "corrupt-expiry" }],
+      new Map([["corrupt-expiry", invalidWaiver]])
+    );
+    expect(filtered).toHaveLength(1);
   });
 });
 

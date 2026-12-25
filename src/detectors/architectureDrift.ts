@@ -138,7 +138,8 @@ export async function analyzeArchitectureDrift(
       };
       result.findings.push(makeFinding(
         "architecture_drift", sourcePath, "unlisted_edge", JSON.stringify(detail), "error", message, imported.line,
-        "Add an explicit " + sourceLabel + " → " + targetLabel + " arrow to the baseline diagram, or remove the import."
+        "Add an explicit " + sourceLabel + " → " + targetLabel + " arrow to the baseline diagram, or remove the import.",
+        `${sourceId}->${targetId}:${resolved.targetPath}`
       ));
       result.violations.push(detail);
     }

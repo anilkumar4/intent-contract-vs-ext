@@ -14,8 +14,27 @@
     "vscode": "^1.85.0"
   },
   "categories": [
+    "Testing",
+    "Linters",
+    "Programming Languages",
     "Other"
   ],
+  "keywords": [
+    "ai",
+    "agent",
+    "guardrails",
+    "vibe coding",
+    "architecture",
+    "mermaid",
+    "drawio",
+    "mcp",
+    "testing",
+    "git"
+  ],
+  "galleryBanner": {
+    "color": "#0b0819",
+    "theme": "dark"
+  },
   "activationEvents": [
     "workspaceContains:.intent/*.yaml",
     "workspaceContains:.intent/*.yml",
@@ -159,12 +178,14 @@
             "type": "string"
           },
           "default": [],
-          "description": "Additional glob patterns to ignore during contract verification."
+          "deprecationMessage": "Configure 'ignore' inside the contract YAML (.intent/*.yaml) so VS Code, CLI, MCP, and Git hooks stay in sync.",
+          "description": "Deprecated: use contract YAML 'ignore' so enforcement stays identical across VS Code, CLI, MCP, and Git hooks."
         },
         "intentContract.severityOverrides": {
           "type": "object",
           "default": {},
-          "description": "Rule-specific severity overrides."
+          "deprecationMessage": "Configure 'severity_overrides' inside the contract YAML (.intent/*.yaml) so VS Code, CLI, MCP, and Git hooks stay in sync.",
+          "description": "Deprecated: use contract YAML 'severity_overrides' so enforcement stays identical across VS Code, CLI, MCP, and Git hooks."
         },
         "intentContract.enableCodeLens": {
           "type": "boolean",
@@ -243,6 +264,16 @@
         }
       ]
     },
+    "jsonValidation": [
+      {
+        "fileMatch": ".intent/*.yaml",
+        "url": "./schemas/intent-contract.schema.json"
+      },
+      {
+        "fileMatch": ".intent/*.yml",
+        "url": "./schemas/intent-contract.schema.json"
+      }
+    ],
     "walkthroughs": [
       {
         "id": "intentContractWalkthrough",

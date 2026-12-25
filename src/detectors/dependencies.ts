@@ -31,7 +31,8 @@ export function detectDependencies(changes: FileChange[], contract: Contract): F
         "dependencies", afterPath, "dependency_changed", evidence, "error",
         oldVersion === undefined ? `New dependency added: ${name}` : `Dependency version changed: ${name}`,
         line,
-        "Revert the dependency change unless it is required and explicitly approved; implement the requested behavior using the current dependency set."
+        "Revert the dependency change unless it is required and explicitly approved; implement the requested behavior using the current dependency set.",
+        name
       ));
     }
   }
@@ -50,7 +51,8 @@ export function detectDependencies(changes: FileChange[], contract: Contract): F
         changedLine(change),
         paired
           ? "Review the lockfile updates and keep them aligned with the approved manifest change; revert unrelated package churn."
-          : "Revert the lockfile change or update the matching manifest only when a dependency change is explicitly approved."
+          : "Revert the lockfile change or update the matching manifest only when a dependency change is explicitly approved.",
+        lockfile
       ));
     }
   }

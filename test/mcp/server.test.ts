@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import packageManifest from "../../package.json";
 import { handleRpcMessage } from "../../src/mcp/server";
 import { startIntentContract } from "../../src/runtime/contracts";
+import { addWaiver } from "../../src/state/waivers";
 
 const temporaryRepositories: string[] = [];
 
@@ -132,6 +133,110 @@ describe("MCP stdio JSON-RPC protocol", () => {
     expect(healRes.result.structuredContent.remainingViolations).toBe(0);
     expect(await fs.readFile(path.join(root, "test/locked.txt"), "utf8")).toBe("baseline\n");
   });
+
+  it("self_heal_contract and revert_out_of_scope_files preserve in-scope files with non-scope findings", async () => {
+    const root = await createArchitectureRepository();
+    await fs.mkdir(path.join(root, "locked"), { recursive: true });
+    await fs.writeFile(path.join(root, "locked/policy.txt"), "locked baseline\n");
+    await fs.writeFile(path.join(root, ".intent/architecture.yaml"), [
+      "name: architecture",
+      "intent: Keep architecture boundaries",
+      "scope:",
+      "  modify: [\"src/**\"]",
+      "  read_only: [\"locked/**\"]",
+      "architecture:",
+      "  diagram: docs/system.mmd",
+      "  node_mappings:",
+      "    Billing: [\"src/billing/**\"]",
+      "    Inventory: [\"src/inventory/**\"]",
+      "    Shared: [\"src/shared/**\"]",
+      "  default_policy: deny_unlisted_edges",
+      "forbid: [architecture_drift]",
+      "allow_exceptions: false"
+    ].join("\n") + "\n");
+    git(root, ["add", "."]);
+    git(root, ["commit", "-m", "add locked file"]);
+    await startIntentContract(root, "architecture");
+
+    const offendingContent = 'export const invoice = 2;\nimport "../inventory/db";\n';
+    await fs.writeFile(path.join(root, "src/billing/invoice.ts"), offendingContent);
+    await fs.writeFile(path.join(root, "locked/policy.txt"), "tampered\n");
+
+    const rejectRes = JSON.parse((await handleRpcMessage(JSON.stringify({
+      jsonrpc: "2.0",
+      id: 40,
+      method: "tools/call",
+      params: { name: "revert_out_of_scope_files", arguments: { files: ["src/billing/invoice.ts"] } }
+    }), root)) ?? "{}") as { result: { isError: boolean; content: Array<{ text: string }> } };
+    expect(rejectRes.result.isError).toBe(true);
+    expect(rejectRes.result.content[0].text).toContain("do not have active scope violations");
+
+    const healRes = JSON.parse((await handleRpcMessage(JSON.stringify({
+      jsonrpc: "2.0",
+      id: 41,
+      method: "tools/call",
+      params: { name: "self_heal_contract", arguments: {} }
+    }), root)) ?? "{}") as {
+      result: {
+        structuredContent: {
+          healed: boolean;
+          revertedFiles: string[];
+          skippedNonScopeFiles: string[];
+          findings: Array<{ detector: string; file: string }>;
+        };
+      };
+    };
+
+    expect(healRes.result.structuredContent.healed).toBe(false);
+    expect(healRes.result.structuredContent.revertedFiles).toEqual(["locked/policy.txt"]);
+    expect(healRes.result.structuredContent.skippedNonScopeFiles).toEqual(["src/billing/invoice.ts"]);
+    expect(await fs.readFile(path.join(root, "locked/policy.txt"), "utf8")).toBe("locked baseline\n");
+    expect(await fs.readFile(path.join(root, "src/billing/invoice.ts"), "utf8")).toBe(offendingContent);
+    expect(healRes.result.structuredContent.findings).toContainEqual(
+      expect.objectContaining({ detector: "architecture_drift", file: "src/billing/invoice.ts" })
+    );
+  }, 30_000);
+
+  it("revert_out_of_scope_files respects active waivers", async () => {
+    const root = await createRepository();
+    await fs.writeFile(path.join(root, ".intent/test.yaml"), [
+      "name: test",
+      "intent: Test waived scope",
+      "scope:",
+      "  modify: [src/**]",
+      "  read_only: [test/**]",
+      "forbid: []",
+      "allow_exceptions: true"
+    ].join("\n") + "\n");
+    git(root, ["add", ".intent/test.yaml"]);
+    git(root, ["commit", "-m", "enable exceptions"]);
+    await startIntentContract(root, "test");
+
+    await fs.writeFile(path.join(root, "test/locked.txt"), "waived change\n");
+    const verification = JSON.parse((await handleRpcMessage(JSON.stringify({
+      jsonrpc: "2.0",
+      id: 50,
+      method: "tools/call",
+      params: { name: "verify_intent_contract", arguments: {} }
+    }), root)) ?? "{}") as { result: { structuredContent: { findings: Array<{ id: string; file: string }> } } };
+    const lockedFinding = verification.result.structuredContent.findings.find((f) => f.file === "test/locked.txt");
+    expect(lockedFinding).toBeDefined();
+
+    await addWaiver(root, {
+      id: lockedFinding!.id,
+      reason: "Approved temporary exception",
+      timestamp: new Date().toISOString()
+    });
+
+    const reverted = JSON.parse((await handleRpcMessage(JSON.stringify({
+      jsonrpc: "2.0",
+      id: 51,
+      method: "tools/call",
+      params: { name: "revert_out_of_scope_files", arguments: {} }
+    }), root)) ?? "{}") as { result: { structuredContent: { reverted: string[]; count: number } } };
+    expect(reverted.result.structuredContent).toMatchObject({ reverted: [], count: 0 });
+    expect(await fs.readFile(path.join(root, "test/locked.txt"), "utf8")).toBe("waived change\n");
+  }, 30_000);
 });
 
 async function createRepository(): Promise<string> {

@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import type { Contract } from "../contract/schema";
+import type { Contract } from "../detectors/types";
 
 const TASK_START_TAG = "<!-- INTENT_CONTRACT_ACTIVE_TASK_START -->";
 const TASK_END_TAG = "<!-- INTENT_CONTRACT_ACTIVE_TASK_END -->";
@@ -10,12 +10,72 @@ export interface SyncTarget {
   relativePath: string;
 }
 
-const AGENT_TARGETS: SyncTarget[] = [
+export const AGENT_TARGETS: SyncTarget[] = [
   { name: "Cursor Rules", relativePath: ".cursor/rules/intent-contract.mdc" },
   { name: "Antigravity Rules", relativePath: ".agents/rules/intent-contract.md" },
   { name: "Claude Instructions", relativePath: "CLAUDE.md" },
   { name: "Copilot Instructions", relativePath: ".github/copilot-instructions.md" }
 ];
+
+export function isAgentSyncTargetPath(repoPath: string): boolean {
+  const normalized = repoPath.replace(/\\/g, "/");
+  return AGENT_TARGETS.some((target) => target.relativePath === normalized);
+}
+
+/**
+ * Returns true strictly when a diff on an agent-instruction target file consists
+ * solely of the exact deterministic active-task block generated from the locked
+ * baseline contract. Any edit to user text or tampering inside the block returns false.
+ */
+export function isPureAgentSyncChange(
+  filePath: string,
+  status: string,
+  beforeContent: string | undefined,
+  afterContent: string | undefined,
+  contract: Contract
+): boolean {
+  if (!isAgentSyncTargetPath(filePath)) return false;
+  if (afterContent === undefined) return false;
+  const expectedSection = renderTaskPromptSection(contract).replace(/\r\n/g, "\n");
+  const normalizedAfter = afterContent.replace(/\r\n/g, "\n");
+  if (!normalizedAfter.includes(expectedSection)) return false;
+
+  if (status === "A") {
+    return normalizedAfter.trim() === expectedSection.trim();
+  }
+  if (status === "M" && beforeContent !== undefined) {
+    const normalizedBefore = beforeContent.replace(/\r\n/g, "\n");
+    const afterWithoutBlock = removeExactSection(normalizedAfter, expectedSection);
+    const beforeWithoutBlock = removeDormantOrTaskBlock(normalizedBefore);
+    return afterWithoutBlock === beforeWithoutBlock;
+  }
+  return false;
+}
+
+function removeExactSection(content: string, exactSection: string): string {
+  const idx = content.indexOf(exactSection);
+  if (idx === -1) return content;
+  const before = content.slice(0, idx).trimEnd();
+  const after = content.slice(idx + exactSection.length).trimStart();
+  if (!before && !after) return "";
+  if (!before) return after;
+  if (!after) return before;
+  return `${before}\n\n${after}`;
+}
+
+function removeDormantOrTaskBlock(content: string): string {
+  const startIndex = content.indexOf(TASK_START_TAG);
+  const endIndex = content.indexOf(TASK_END_TAG);
+  if (startIndex === -1 || endIndex === -1 || endIndex < startIndex) {
+    return content.trim();
+  }
+  const before = content.slice(0, startIndex).trimEnd();
+  const after = content.slice(endIndex + TASK_END_TAG.length).trimStart();
+  if (!before && !after) return "";
+  if (!before) return after;
+  if (!after) return before;
+  return `${before}\n\n${after}`;
+}
 
 export async function syncActiveContractToAgents(root: string, contract: Contract): Promise<string[]> {
   const content = renderTaskPromptSection(contract);
@@ -109,7 +169,7 @@ export function extractUserContent(content: string): string {
   return `${before.trim()}\n${after.trim()}`.trim();
 }
 
-function renderTaskPromptSection(contract: Contract): string {
+export function renderTaskPromptSection(contract: Contract): string {
   const modifyList = contract.scope.modify.map((m) => `- \`${m}\``).join("\n");
   const symbolList = contract.scope.modify_symbols?.length
     ? contract.scope.modify_symbols.map((s) => `- \`${s}\``).join("\n")

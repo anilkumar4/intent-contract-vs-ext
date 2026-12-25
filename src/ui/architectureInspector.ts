@@ -5,6 +5,7 @@ import type { ContractSession } from "../state/session";
 import type { ArchitectureAnalysis } from "../detectors/architectureDrift";
 import { renderArchitectureDriftDiagram } from "../detectors/architectureDrift";
 import { addPathPatternToScope } from "./scopeHelpers";
+import { buildCspMeta, createNonce, escapeHtml, escapeJsonForScript } from "./webviewSecurity";
 
 export interface ArchitectureInspectorContext {
   root: string | undefined;
@@ -184,15 +185,18 @@ export class ArchitectureInspectorPanel {
     const mermaidUri = this.panel.webview.asWebviewUri(
       vscode.Uri.joinPath(this.extensionUri, "media", "mermaid.min.js")
     );
+    const nonce = createNonce();
+    const cspSource = this.panel.webview.cspSource ?? "";
 
     return `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  ${buildCspMeta(cspSource, nonce)}
   <title>Intent Contract: Architecture Drift Inspector</title>
-  <script src="${mermaidUri}"></script>
-  <script>
+  <script nonce="${nonce}" src="${mermaidUri}"></script>
+  <script nonce="${nonce}">
     (function () {
       const showNotice = () => {
         const notice = document.getElementById('mermaid-offline-notice');
@@ -204,17 +208,18 @@ export class ArchitectureInspectorPanel {
             showNotice();
             return;
           }
+          const srcNode = document.getElementById('mermaidSrcData');
+          const graphEl = document.getElementById('mermaidGraph');
+          if (!srcNode || !graphEl) return;
+          const source = JSON.parse(srcNode.textContent || '""');
+          if (!source || !source.trim()) return;
+          graphEl.textContent = source;
           mermaid.initialize({
             startOnLoad: false,
             theme: 'dark',
             flowchart: { curve: 'basis', htmlLabels: true }
           });
-          const nodes = Array.from(document.querySelectorAll('.mermaid')).filter(
-            (el) => el.textContent && el.textContent.trim().length > 0
-          );
-          if (nodes.length > 0) {
-            await mermaid.run({ nodes });
-          }
+          await mermaid.run({ nodes: [graphEl] });
         } catch (e) {
           showNotice();
         }
@@ -462,10 +467,10 @@ export class ArchitectureInspectorPanel {
       </p>
     </div>
     <div class="header-actions">
-      <button class="btn" onclick="postCmd('openContract')">📄 Contract YAML</button>
-      ${ctx.diagramPath ? `<button class="btn" onclick="postCmd('openDiagram')">📐 Baseline Diagram</button>` : ""}
-      <button class="btn" onclick="postCmd('exportDiagram')">💾 Export .mmd</button>
-      <button class="btn btn-primary" onclick="postCmd('recheck')">🔄 Re-check</button>
+      <button class="btn" data-cmd="openContract">📄 Contract YAML</button>
+      ${ctx.diagramPath ? `<button class="btn" data-cmd="openDiagram">📐 Baseline Diagram</button>` : ""}
+      <button class="btn" data-cmd="exportDiagram">💾 Export .mmd</button>
+      <button class="btn btn-primary" data-cmd="recheck">🔄 Re-check</button>
     </div>
   </div>
 
@@ -487,14 +492,14 @@ export class ArchitectureInspectorPanel {
 forbid:
   - architecture_drift</pre>
       <div style="margin-top: 12px;">
-        <button class="btn btn-primary" onclick="postCmd('openContract')">Open Contract YAML to Configure</button>
+        <button class="btn btn-primary" data-cmd="openContract">Open Contract YAML to Configure</button>
       </div>
     </div>
   ` : !hasForbid ? `
     <div class="callout callout-warning">
       <strong>architecture_drift rule not in forbid:</strong> Your contract specifies a diagram, but <code>architecture_drift</code> is not in the <code>forbid</code> list.
       <div style="margin-top: 8px;">
-        <button class="btn btn-primary" onclick="postCmd('openContract')">Enable in Contract YAML</button>
+        <button class="btn btn-primary" data-cmd="openContract">Enable in Contract YAML</button>
       </div>
     </div>
   ` : `
@@ -525,9 +530,9 @@ forbid:
           <span>📐</span> Live Architectural Graph & Drift Overlay
         </div>
         <div class="zoom-controls" style="display: flex; gap: 6px;">
-          <button class="btn btn-secondary" onclick="zoomIn()" title="Zoom In">🔍 +</button>
-          <button class="btn btn-secondary" onclick="zoomOut()" title="Zoom Out">🔍 −</button>
-          <button class="btn btn-secondary" onclick="zoomReset()" title="Fit to View / Reset">⟲ Fit to View</button>
+          <button class="btn btn-secondary" data-zoom="in" title="Zoom In">🔍 +</button>
+          <button class="btn btn-secondary" data-zoom="out" title="Zoom Out">🔍 −</button>
+          <button class="btn btn-secondary" data-zoom="reset" title="Fit to View / Reset">⟲ Fit to View</button>
         </div>
       </div>
       <div id="mermaid-offline-notice" class="callout callout-warning" style="display: none; margin-bottom: 12px;">
@@ -535,11 +540,10 @@ forbid:
       </div>
       <div class="diagram-container" style="overflow: auto; max-height: 550px;">
         <div id="diagramCanvas" style="transform-origin: center top; transition: transform 0.2s ease; display: inline-block;">
-          <pre class="mermaid">
-${mermaidSrc}
-          </pre>
+          <pre class="mermaid" id="mermaidGraph"></pre>
         </div>
       </div>
+      <script type="application/json" id="mermaidSrcData">${escapeJsonForScript(mermaidSrc)}</script>
       <div class="legend">
         <div class="legend-item"><div class="legend-dot dot-allowed"></div> Allowed Architectural Boundary</div>
         <div class="legend-item"><div class="legend-dot dot-violation"></div> Detected Drift Violation (Forbidden Cross-Import)</div>
@@ -583,8 +587,8 @@ ${mermaidSrc}
                 </td>
                 <td>
                   <div style="display: flex; gap: 6px;">
-                    <button class="btn" onclick="jumpTo('${escapeAttr(v.sourceFile)}', ${v.line})">📍 Jump to Line</button>
-                    <button class="btn btn-danger" onclick="revertFile('${escapeAttr(v.sourceFile)}')">⏪ Revert</button>
+                    <button class="btn" data-jump-file="${escapeHtml(v.sourceFile)}" data-jump-line="${v.line}">📍 Jump to Line</button>
+                    <button class="btn btn-danger" data-revert-file="${escapeHtml(v.sourceFile)}">⏪ Revert</button>
                   </div>
                 </td>
               </tr>
@@ -619,8 +623,8 @@ ${mermaidSrc}
                   <td><code>${escapeHtml(displayPaths)}</code></td>
                   <td>
                     <div style="display: flex; gap: 6px;">
-                      <button class="btn btn-primary" onclick="scopeNode('${escapeAttr(node.id)}', 'modify')">+ Add to Scope</button>
-                      <button class="btn" onclick="scopeNode('${escapeAttr(node.id)}', 'read_only')">🔒 Lock Read-Only</button>
+                      <button class="btn btn-primary" data-scope-node="${escapeHtml(node.id)}" data-scope-mode="modify">+ Add to Scope</button>
+                      <button class="btn" data-scope-node="${escapeHtml(node.id)}" data-scope-mode="read_only">🔒 Lock Read-Only</button>
                     </div>
                   </td>
                 </tr>
@@ -632,54 +636,43 @@ ${mermaidSrc}
     ` : ""}
   `}
 
-  <script>
+  <script nonce="${nonce}">
     const vscode = acquireVsCodeApi();
-    function postCmd(cmd) {
-      vscode.postMessage({ command: cmd });
-    }
-    function jumpTo(file, line) {
-      vscode.postMessage({ command: 'jumpToLine', file: file, line: line });
-    }
-    function revertFile(file) {
-      vscode.postMessage({ command: 'revertFile', file: file });
-    }
-    function scopeNode(node, mode) {
-      vscode.postMessage({ command: 'scopeNode', node: node, mode: mode });
-    }
     let currentZoom = 1.0;
-    function zoomIn() {
-      currentZoom = Math.min(2.5, currentZoom + 0.2);
-      applyZoom();
-    }
-    function zoomOut() {
-      currentZoom = Math.max(0.4, currentZoom - 0.2);
-      applyZoom();
-    }
-    function zoomReset() {
-      currentZoom = 1.0;
-      applyZoom();
-    }
     function applyZoom() {
       const canvas = document.getElementById('diagramCanvas');
       if (canvas) {
         canvas.style.transform = 'scale(' + currentZoom + ')';
       }
     }
+    document.addEventListener('click', (event) => {
+      const target = event.target instanceof Element ? event.target.closest('button') : null;
+      if (!target) return;
+      const cmd = target.getAttribute('data-cmd');
+      if (cmd) { vscode.postMessage({ command: cmd }); return; }
+      const jumpFile = target.getAttribute('data-jump-file');
+      if (jumpFile !== null) {
+        const jumpLine = Number(target.getAttribute('data-jump-line') || '1');
+        vscode.postMessage({ command: 'jumpToLine', file: jumpFile, line: jumpLine });
+        return;
+      }
+      const revertTarget = target.getAttribute('data-revert-file');
+      if (revertTarget !== null) {
+        vscode.postMessage({ command: 'revertFile', file: revertTarget });
+        return;
+      }
+      const nodeId = target.getAttribute('data-scope-node');
+      if (nodeId !== null) {
+        vscode.postMessage({ command: 'scopeNode', node: nodeId, mode: target.getAttribute('data-scope-mode') || 'modify' });
+        return;
+      }
+      const zoom = target.getAttribute('data-zoom');
+      if (zoom === 'in') { currentZoom = Math.min(2.5, currentZoom + 0.2); applyZoom(); }
+      else if (zoom === 'out') { currentZoom = Math.max(0.4, currentZoom - 0.2); applyZoom(); }
+      else if (zoom === 'reset') { currentZoom = 1.0; applyZoom(); }
+    });
   </script>
 </body>
 </html>`;
   }
-}
-
-function escapeHtml(str: string): string {
-  return str
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#039;");
-}
-
-function escapeAttr(str: string): string {
-  return str.replace(/"/g, "&quot;").replace(/'/g, "\\'");
 }

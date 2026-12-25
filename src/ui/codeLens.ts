@@ -5,7 +5,7 @@ import type { ContractSession } from "../state/session";
 import type { Finding } from "../detectors/types";
 import { matchesPatterns } from "../detectors/scope";
 import { toRepoPath } from "../util/paths";
-import { isWaiverActive, type Waiver } from "../state/waivers";
+import { findWaiverForFinding, isWaiverActive, type Waiver } from "../state/waivers";
 
 export interface CodeLensContext {
   root: string | undefined;
@@ -59,9 +59,12 @@ export class IntentContractCodeLensProvider implements vscode.CodeLensProvider {
 
     const range = new vscode.Range(0, 0, 0, 0);
     const lenses: vscode.CodeLens[] = [];
-    const activeFindings = ctx.findings.filter(
-      (f) => f.file === relative && (!ctx.waivers || !ctx.waivers.has(f.id) || !isWaiverActive(ctx.waivers.get(f.id)!))
-    );
+    const activeFindings = ctx.findings.filter((f) => {
+      if (f.file !== relative) return false;
+      if (!ctx.waivers) return true;
+      const waiver = findWaiverForFinding(f, ctx.waivers);
+      return !waiver || !isWaiverActive(waiver);
+    });
 
     const isReadOnly = matchesPatterns(relative, ctx.contract.scope.read_only);
     const isModify = matchesPatterns(relative, ctx.contract.scope.modify);

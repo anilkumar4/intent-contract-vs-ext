@@ -3,7 +3,7 @@ import packageManifest from "../../package.json";
 import { findRepositoryRoot } from "../git/cli";
 import {
   getActiveContract,
-  revertOutOfScopeFiles,
+  revertOutOfScopeFilesDetailed,
   startIntentContract,
   verifyIntentContract
 } from "../runtime/contracts";
@@ -126,8 +126,12 @@ async function callTool(root: string, params: Record<string, unknown>): Promise<
       }
       files = args.files as string[];
     }
-    const reverted = await revertOutOfScopeFiles(root, files);
-    return toolResult({ reverted, count: reverted.length });
+    const result = await revertOutOfScopeFilesDetailed(root, files);
+    return toolResult({
+      reverted: result.reverted,
+      count: result.reverted.length,
+      skippedNonScopeFiles: result.skippedNonScopeFiles
+    });
   }
   if (name === "start_intent_contract") {
     if (typeof args.name !== "string" || !args.name.trim()) throw new Error("name must identify a contract in .intent/.");
@@ -149,25 +153,35 @@ async function callTool(root: string, params: Record<string, unknown>): Promise<
   }
   if (name === "self_heal_contract") {
     const verificationBefore = await verifyIntentContract(root);
-    if (verificationBefore.passed) {
+    if (verificationBefore.passed && verificationBefore.findings.length === 0) {
       return toolResult({
         healed: true,
         revertedFiles: [],
-        message: verificationBefore.findings.length === 0
-          ? "No active violations found. Contract is already compliant."
-          : `No blocking errors found. Contract is passing with ${verificationBefore.findings.length} warning(s).`,
-        remainingViolations: verificationBefore.findings.length,
-        findings: verificationBefore.findings
+        skippedNonScopeFiles: [],
+        message: "No active violations found. Contract is already compliant.",
+        remainingViolations: 0,
+        findings: []
       });
     }
-    const reverted = await revertOutOfScopeFiles(root);
+    const revertResult = await revertOutOfScopeFilesDetailed(root);
     const verificationAfter = await verifyIntentContract(root);
+    const revertedCount = revertResult.reverted.length;
+    const skippedCount = revertResult.skippedNonScopeFiles.length;
+    let message: string;
+    if (verificationAfter.passed) {
+      message = revertedCount > 0
+        ? `Successfully self-healed ${revertedCount} out-of-scope file(s).`
+        : `No blocking errors found. Contract is passing with ${verificationAfter.findings.length} warning(s).`;
+    } else if (revertedCount === 0) {
+      message = `No out-of-scope files were reverted. Preserved ${skippedCount} in-scope file(s); ${verificationAfter.errorCount} non-scope error(s) require targeted code adjustment.`;
+    } else {
+      message = `Reverted ${revertedCount} out-of-scope file(s). Preserved ${skippedCount} in-scope file(s); ${verificationAfter.errorCount} error(s) remain requiring targeted code adjustment.`;
+    }
     return toolResult({
       healed: verificationAfter.passed,
-      revertedFiles: reverted,
-      message: verificationAfter.passed
-        ? `Successfully self-healed ${reverted.length} file(s). All active violations cleared.`
-        : `Reverted ${reverted.length} file(s). ${verificationAfter.errorCount} error(s) remain requiring code adjustment.`,
+      revertedFiles: revertResult.reverted,
+      skippedNonScopeFiles: revertResult.skippedNonScopeFiles,
+      message,
       remainingViolations: verificationAfter.findings.length,
       findings: verificationAfter.findings
     });
@@ -224,7 +238,7 @@ const toolDefinitions = [
   },
   {
     name: "self_heal_contract",
-    description: "Automatically revert out-of-scope files, unauthorized packages, or collateral edits back to the contract baseline to resolve violations.",
+    description: "Automatically revert only out-of-scope and read-only scope violations back to the contract baseline, preserving in-scope files that require targeted fixes (such as test weakening or architecture drift).",
     inputSchema: { type: "object", properties: {}, additionalProperties: false }
   }
 ];

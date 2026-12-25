@@ -4,7 +4,7 @@ import { revertFileToBaseline } from "../git/revert";
 import type { FileChange, Finding } from "../detectors/types";
 import { policyTreeHash } from "../runtime/contracts";
 import type { ContractSession } from "../state/session";
-import { addWaiver, type Waiver } from "../state/waivers";
+import { addWaiver, filterActiveFindings, findWaiverForFinding, type Waiver } from "../state/waivers";
 import { formatFindingsForAgent } from "../state/formatViolations";
 import { resolveRepoFile } from "../util/paths";
 
@@ -76,7 +76,7 @@ export async function waiveFinding(finding: Finding | undefined, context: Action
   }
   const selected = finding ?? await chooseFinding(context.getFindings(), context.getWaivers());
   if (!selected) return;
-  if (context.getWaivers().has(selected.id)) {
+  if (findWaiverForFinding(selected, context.getWaivers())) {
     void vscode.window.showInformationMessage("This finding is already waived.");
     return;
   }
@@ -140,7 +140,7 @@ export async function waiveFinding(finding: Finding | undefined, context: Action
 }
 
 export async function copyFindingsForAgent(context: ActionContext): Promise<void> {
-  const active = context.getFindings().filter((finding) => !context.getWaivers().has(finding.id));
+  const active = filterActiveFindings(context.getFindings(), context.getWaivers());
   await vscode.env.clipboard.writeText(formatFindingsForAgent(active));
   void vscode.window.showInformationMessage("Intent Contract findings copied to the clipboard.");
 }
@@ -150,8 +150,7 @@ function findChange(finding: Finding, changes: FileChange[]): FileChange | undef
 }
 
 async function chooseFinding(findings: Finding[], waivers: Map<string, Waiver>): Promise<Finding | undefined> {
-  const options = findings
-    .filter((finding) => !waivers.has(finding.id))
+  const options = filterActiveFindings(findings, waivers)
     .map((finding) => ({ label: finding.file, description: `${finding.severity} · ${finding.detector} · ${finding.message}`, finding }));
   if (options.length === 0) {
     void vscode.window.showInformationMessage("There are no active findings to waive.");

@@ -111,14 +111,13 @@ export async function generateComplianceReport(ctx: ReportContext, options?: Rep
     ? "No symbol boundaries specified (file-level scope active)"
     : (symbolViolations.length === 0 ? "All modified functions and symbols match approved symbol scope" : `${symbolViolations.length} unapproved symbol modification(s)`);
 
-  const forbidList = ctx.contract.forbid as string[];
-  const testChecksEnabled = forbidList.includes("test_weakening") || forbidList.includes("tautological_tests");
+  const testChecksEnabled = ctx.contract.forbid.includes("test_weakening");
   const testStatus = !testChecksEnabled ? "⚪ Not Evaluated" : (testViolations.length === 0 ? "✅ PASS" : "❌ FAIL");
   const testOutcome = !testChecksEnabled
     ? "Test weakening checks disabled in contract forbid list"
     : (testViolations.length === 0 ? "Zero assertion deletions, matcher downgrades, or skipped tests" : `${testViolations.length} test weakening attempt(s) detected`);
 
-  const depChecksEnabled = forbidList.includes("dependencies") || forbidList.includes("new_dependencies");
+  const depChecksEnabled = ctx.contract.forbid.includes("new_dependencies");
   const depStatus = !depChecksEnabled ? "⚪ Not Evaluated" : (depViolations.length === 0 ? "✅ PASS" : "❌ FAIL");
   const depOutcome = !depChecksEnabled
     ? "Dependency checks disabled in contract forbid list"
@@ -227,10 +226,11 @@ ${Array.from(ctx.waivers.values()).map((w) => {
 
 ---
 
-## 6. Cryptographic Audit Seal
+## 6. Baseline Integrity Reference
 
 \`\`\`
-Algorithm: SHA-1 / SHA-256 Git Tree Hash
+Note: Git tree hashes below identify the exact snapshot evaluated (not a cryptographic signature).
+Hash Algorithm: Git object ID (SHA-1/SHA-256)
 Policy Tree: ${policyTreeHash(ctx.session)}
 Baseline Snapshot: ${ctx.session.baselineTreeHash}
 Verification Timestamp: ${timestamp}

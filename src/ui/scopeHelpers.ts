@@ -4,9 +4,10 @@ import fs from "node:fs/promises";
 import { parse, stringify } from "yaml";
 import { discoverContracts } from "../contract/loader";
 import { createDefaultContract } from "../contract/template";
+import { contractSchema } from "../contract/schema";
 import { gitText } from "../git/cli";
 import { updateContractInBaseline } from "../git/snapshot";
-import { policyTreeHash } from "../runtime/contracts";
+import { policyTreeHash, withRepoLock } from "../runtime/contracts";
 import { writeSession, type ContractSession } from "../state/session";
 import { toRepoPath } from "../util/paths";
 import { matchesPatterns } from "../detectors/scope";
@@ -73,11 +74,14 @@ export async function addSymbolToScope(
   }
 
   parsed.scope.modify_symbols.push(symbol);
-  await fs.writeFile(contractAbsPath, stringify(parsed), "utf8");
+  const nextYaml = validateAndStringifyContract(parsed);
+  if (!nextYaml) return;
+  await fs.writeFile(contractAbsPath, nextYaml, "utf8");
 
   const session = getSession();
   if (session && session.activeContract === target.repoPath) {
-    await syncBaselineContract(root, session, target.repoPath);
+    const synced = await syncBaselineContract(root, session, target.repoPath, rawYaml, contractAbsPath);
+    if (!synced) return;
     await onReload();
   }
 
@@ -123,17 +127,23 @@ export async function addFileToScope(
     }
   }
 
+  // Remove any negation pattern in modify that previously excluded this file
+  parsed.scope.modify = parsed.scope.modify.filter((p) => p !== `!${relative}`);
+
   if (parsed.scope.modify.includes(relative)) {
     void vscode.window.showInformationMessage(`File "${relative}" is already in scope.modify.`);
     return;
   }
 
   parsed.scope.modify.push(relative);
-  await fs.writeFile(contractAbsPath, stringify(parsed), "utf8");
+  const nextYaml = validateAndStringifyContract(parsed);
+  if (!nextYaml) return;
+  await fs.writeFile(contractAbsPath, nextYaml, "utf8");
 
   const session = getSession();
   if (session && session.activeContract === target.repoPath) {
-    await syncBaselineContract(root, session, target.repoPath);
+    const synced = await syncBaselineContract(root, session, target.repoPath, rawYaml, contractAbsPath);
+    if (!synced) return;
     await onReload();
   }
 
@@ -168,9 +178,17 @@ export async function markFileReadOnly(
   if (!parsed.scope) parsed.scope = {};
   if (!Array.isArray(parsed.scope.read_only)) parsed.scope.read_only = [];
 
-  // If in modify, remove it
+  // If in modify, remove it only if another positive modify pattern remains
   if (Array.isArray(parsed.scope.modify)) {
-    parsed.scope.modify = parsed.scope.modify.filter((p) => p !== relative);
+    const filteredModify = parsed.scope.modify.filter((p) => p !== relative);
+    if (filteredModify.some((p) => !p.startsWith("!"))) {
+      parsed.scope.modify = filteredModify;
+    } else if (filteredModify.length !== parsed.scope.modify.length) {
+      void vscode.window.showWarningMessage(
+        `Cannot remove "${relative}" from scope.modify because it is the only modify pattern in ${parsed.name ?? target.repoPath}. Add another modify glob first.`
+      );
+      return;
+    }
   }
 
   // Remove any exclusion pattern in read_only
@@ -184,11 +202,14 @@ export async function markFileReadOnly(
   }
 
   parsed.scope.read_only.push(relative);
-  await fs.writeFile(contractAbsPath, stringify(parsed), "utf8");
+  const nextYaml = validateAndStringifyContract(parsed);
+  if (!nextYaml) return;
+  await fs.writeFile(contractAbsPath, nextYaml, "utf8");
 
   const session = getSession();
   if (session && session.activeContract === target.repoPath) {
-    await syncBaselineContract(root, session, target.repoPath);
+    const synced = await syncBaselineContract(root, session, target.repoPath, rawYaml, contractAbsPath);
+    if (!synced) return;
     await onReload();
   }
 
@@ -221,21 +242,33 @@ export async function addPathPatternToScope(
         parsed.scope.read_only.push(exclusion);
       }
     }
+    parsed.scope.modify = parsed.scope.modify.filter((p) => p !== `!${pattern}`);
     if (!parsed.scope.modify.includes(pattern)) {
       parsed.scope.modify.push(pattern);
     }
   } else {
-    parsed.scope.modify = parsed.scope.modify.filter((p) => p !== pattern);
+    const filteredModify = parsed.scope.modify.filter((p) => p !== pattern);
+    if (filteredModify.some((p) => !p.startsWith("!"))) {
+      parsed.scope.modify = filteredModify;
+    } else if (filteredModify.length !== parsed.scope.modify.length) {
+      void vscode.window.showWarningMessage(
+        `Cannot remove "${pattern}" from scope.modify because it is the only modify pattern in ${parsed.name ?? target.repoPath}.`
+      );
+      return;
+    }
     parsed.scope.read_only = parsed.scope.read_only.filter((p) => p !== `!${pattern}`);
     if (!parsed.scope.read_only.includes(pattern)) {
       parsed.scope.read_only.push(pattern);
     }
   }
 
-  await fs.writeFile(contractAbsPath, stringify(parsed), "utf8");
+  const nextYaml = validateAndStringifyContract(parsed);
+  if (!nextYaml) return;
+  await fs.writeFile(contractAbsPath, nextYaml, "utf8");
 
   if (session && session.activeContract === target.repoPath) {
-    await syncBaselineContract(root, session, target.repoPath);
+    const synced = await syncBaselineContract(root, session, target.repoPath, rawYaml, contractAbsPath);
+    if (!synced) return;
     await onReload();
   }
 }
@@ -279,26 +312,45 @@ async function resolveContractFile(
   return selected ? { repoPath: selected.repoPath } : undefined;
 }
 
+function validateAndStringifyContract(parsed: ScopeContract): string | undefined {
+  const result = contractSchema.safeParse(parsed);
+  if (!result.success) {
+    const details = result.error.issues.map((issue) => `${issue.path.join(".") || "contract"}: ${issue.message}`).join("; ");
+    void vscode.window.showErrorMessage(`Contract update rejected (would produce invalid YAML): ${details}`);
+    return undefined;
+  }
+  return stringify(parsed);
+}
+
 async function syncBaselineContract(
   root: string,
   session: ContractSession,
-  contractRepoPath: string
-): Promise<void> {
+  contractRepoPath: string,
+  previousYaml: string,
+  contractAbsPath: string
+): Promise<boolean> {
   try {
-    const blobSha = (await gitText(root, ["hash-object", "-w", contractRepoPath])).trim();
-    const currentBaseTree = policyTreeHash(session);
-    const newBaseTree = await updateContractInBaseline(root, currentBaseTree, contractRepoPath, blobSha);
-    session.baselineTreeHash = newBaseTree;
-    session.originalBaselineTreeHash = newBaseTree;
-    if (session.baselineRef) {
-      await gitText(root, ["update-ref", session.baselineRef, newBaseTree]);
-    }
-    await writeSession(root, session);
+    await withRepoLock(root, async () => {
+      const blobSha = (await gitText(root, ["hash-object", "-w", contractRepoPath])).trim();
+      const currentBaseTree = policyTreeHash(session);
+      const newBaseTree = await updateContractInBaseline(root, currentBaseTree, contractRepoPath, blobSha);
+      session.baselineTreeHash = newBaseTree;
+      session.originalBaselineTreeHash = newBaseTree;
+      if (session.baselineRef) {
+        await gitText(root, ["update-ref", session.baselineRef, newBaseTree]);
+      }
+      if (session.originalBaselineRef && session.originalBaselineRef !== session.baselineRef) {
+        await gitText(root, ["update-ref", session.originalBaselineRef, newBaseTree]);
+      }
+      await writeSession(root, session);
+    });
+    return true;
   } catch (err) {
-    // If baseline synchronization fails, the file change on disk is still preserved.
-    void vscode.window.showWarningMessage(
-      `Updated contract on disk, but could not sync active Git baseline: ${err instanceof Error ? err.message : String(err)}`
+    await fs.writeFile(contractAbsPath, previousYaml, "utf8").catch(() => {});
+    void vscode.window.showErrorMessage(
+      `Reverted contract update because syncing the active Git baseline failed: ${err instanceof Error ? err.message : String(err)}`
     );
+    return false;
   }
 }
 

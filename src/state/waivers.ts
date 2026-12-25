@@ -11,8 +11,26 @@ export interface Waiver {
 export function isWaiverActive(waiver: Waiver, now = Date.now()): boolean {
   if (!waiver.expires_at) return true;
   const expiry = Date.parse(waiver.expires_at);
-  if (Number.isNaN(expiry)) return true;
+  if (Number.isNaN(expiry)) return false;
   return now < expiry;
+}
+
+export function findWaiverForFinding<T extends { id: string; legacyId?: string }>(
+  finding: T,
+  waivers: Map<string, Waiver>
+): Waiver | undefined {
+  return waivers.get(finding.id) ?? (finding.legacyId ? waivers.get(finding.legacyId) : undefined);
+}
+
+export function filterActiveFindings<T extends { id: string; legacyId?: string }>(
+  findings: T[],
+  waivers: Map<string, Waiver>,
+  now = Date.now()
+): T[] {
+  return findings.filter((finding) => {
+    const waiver = findWaiverForFinding(finding, waivers);
+    return !waiver || !isWaiverActive(waiver, now);
+  });
 }
 
 export async function readWaivers(root: string): Promise<Map<string, Waiver>> {

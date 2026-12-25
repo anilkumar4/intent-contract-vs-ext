@@ -1,19 +1,20 @@
 import * as vscode from "vscode";
+import packageManifest from "../package.json";
 import path from "node:path";
 import fs from "node:fs/promises";
-import picomatch from "picomatch";
-import { createDefaultContract, ensureIntentMetadataIgnored } from "./contract/template";
+import { createDefaultContract } from "./contract/template";
 import { discoverContracts, loadContract, parseContract } from "./contract/loader";
 import type { Contract } from "./contract/schema";
-import { detectFindingsForWorkspace } from "./detectors";
-import { analyzeArchitectureDrift, renderArchitectureDriftDiagram, type ArchitectureAnalysis } from "./detectors/architectureDrift";
+import { ContractEngine } from "./core/engine";
+import { detectFindingsForWorkspaceDetailed } from "./detectors";
+import { renderArchitectureDriftDiagram, type ArchitectureAnalysis } from "./detectors/architectureDrift";
 import type { FileChange, Finding } from "./detectors/types";
 import { diffTrees } from "./git/diff";
-import { captureBaseline, createWorkingTreeSnapshot } from "./git/snapshot";
+import { createWorkingTreeSnapshot, type SnapshotMode } from "./git/snapshot";
 import { findRepositoryRoot, gitBuffer } from "./git/cli";
-import { ensurePolicyBaselineRef, policyTreeHash, releaseSessionBaselineRefs, revertIntentFile, revertOutOfScopeFiles } from "./runtime/contracts";
-import { removeSession, readSession, writeSession, type ContractSession } from "./state/session";
-import { readWaiversForContract, type Waiver } from "./state/waivers";
+import { ensurePolicyBaselineRef, policyTreeHash, revertIntentFile } from "./runtime/contracts";
+import { readSession, type ContractSession } from "./state/session";
+import { filterActiveFindings, readWaiversForContract, type Waiver } from "./state/waivers";
 import { writeViolationSummary } from "./state/violations";
 import { copyFindingsForAgent, openFindingDiff, revertFindingFile, waiveFinding, type ActionContext } from "./ui/actions";
 import { BaselineContentProvider } from "./ui/baselineContentProvider";
@@ -28,10 +29,10 @@ import { IntentContractCodeLensProvider } from "./ui/codeLens";
 import { IntentContractCodeActionProvider } from "./ui/quickFix";
 import { generateComplianceReport } from "./state/report";
 import { syncActiveContractToAgents, clearActiveContractFromAgents } from "./config/agentSync";
-import { toRepoPath } from "./util/paths";
 import { configureAgentIntegrations, type AgentIntegration } from "./config/agentConfig";
 
 let output: vscode.OutputChannel;
+const engine = new ContractEngine();
 let root: string | undefined;
 let session: ContractSession | undefined;
 let contract: Contract | undefined;
@@ -142,10 +143,30 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
           await runCheck();
         },
         async () => {
-          if (root) {
-            await revertOutOfScopeFiles(root);
-            await runCheck();
+          if (!root) return;
+          const preview = await engine.previewRevertOutOfScope(root);
+          if (preview.scopeFiles.length === 0) {
+            void vscode.window.showInformationMessage(
+              preview.skippedNonScopeFiles.length > 0
+                ? `No out-of-scope files to revert. ${preview.skippedNonScopeFiles.length} in-scope file(s) have non-scope findings requiring targeted fixes.`
+                : "No active out-of-scope files to revert."
+            );
+            return;
           }
+          const listed = preview.scopeFiles.slice(0, 10).map((f) => `• ${f}`).join("\n");
+          const overflow = preview.scopeFiles.length > 10 ? `\n…and ${preview.scopeFiles.length - 10} more file(s).` : "";
+          const preservedNote = preview.skippedNonScopeFiles.length > 0
+            ? `\n\nPreserved (not reverted): ${preview.skippedNonScopeFiles.length} in-scope file(s) with non-scope findings.`
+            : "";
+          const confirm = await vscode.window.showWarningMessage(
+            `Revert ${preview.scopeFiles.length} out-of-scope file(s) to baseline?\n\n${listed}${overflow}${preservedNote}`,
+            { modal: true },
+            "Revert Files"
+          );
+          if (confirm !== "Revert Files") return;
+          const result = await engine.revertOutOfScope(root, preview.scopeFiles);
+          await runCheck("strict");
+          void vscode.window.showInformationMessage(`Reverted ${result.reverted.length} out-of-scope file(s) to baseline.`);
         },
         async () => {
           await stopContract();
@@ -154,14 +175,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     }),
     vscode.commands.registerCommand("intentContract.visualizeArchitecture", async () => {
       if (!latestArchitectureAnalysis && root && session && contract?.architecture && contract.forbid.includes("architecture_drift")) {
-        try {
-          const activePolicyTree = policyTreeHash(session);
-          const currentTreeHash = await createWorkingTreeSnapshot(root, contract.scope.read_only);
-          const currentDiff = await diffTrees(root, activePolicyTree, currentTreeHash);
-          latestArchitectureAnalysis = await analyzeArchitectureDrift(root, activePolicyTree, currentDiff, contract, session.activeContract);
-        } catch {
-          // Ignore
-        }
+        await runCheck("strict");
       }
       return ArchitectureInspectorPanel.createOrShow(
         context.extensionUri,
@@ -234,7 +248,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       }
     }),
     vscode.commands.registerCommand("intentContract.reportIssue", async () => {
-      const extVersion = (context.extension?.packageJSON as { version?: string } | undefined)?.version ?? "0.4.5";
+      const extVersion = (context.extension?.packageJSON as { version?: string } | undefined)?.version ?? packageManifest.version;
       const vsVersion = vscode.version;
       const osPlatform = `${process.platform} ${process.arch}`;
       const title = encodeURIComponent("[Bug]: ");
@@ -356,7 +370,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     if (checkTimer) clearTimeout(checkTimer);
     checkTimer = setTimeout(() => {
       checkTimer = undefined;
-      void runCheck();
+      void runCheck("fast");
     }, debounceMs);
   };
   context.subscriptions.push(
@@ -367,6 +381,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     vscode.workspace.onDidSaveTextDocument((document) => {
       if (!isIgnored(document.uri)) scheduleCheck();
     }),
+    vscode.window.onDidChangeActiveTextEditor((editor) => {
+      if (!editor || editor.document.uri.scheme !== "file") return;
+      void syncActiveWorkspaceFolder(editor.document.uri);
+    }),
     new vscode.Disposable(() => {
       if (checkTimer) clearTimeout(checkTimer);
     })
@@ -374,7 +392,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
   await restoreSession();
 
-  const extensionVersion = (context.extension?.packageJSON as { version?: string } | undefined)?.version ?? "0.3.0";
+  const extensionVersion = (context.extension?.packageJSON as { version?: string } | undefined)?.version ?? packageManifest.version;
   const lastSeenVersion = context.globalState.get<string>("lastSeenGuideVersion");
   if (lastSeenVersion !== extensionVersion) {
     void context.globalState.update("lastSeenGuideVersion", extensionVersion);
@@ -465,20 +483,20 @@ async function startContract(): Promise<void> {
     return;
   }
 
+  let started;
+  try {
+    started = await engine.startSession(repoRoot, selectedContract.name);
+  } catch (error) {
+    void vscode.window.showErrorMessage(errorMessage(error));
+    return;
+  }
+
   root = repoRoot;
-  contract = selectedContract;
-  await ensureIntentMetadataIgnored(repoRoot);
-  await syncActiveContractToAgents(repoRoot, selectedContract);
-  const snapshot = await captureBaseline(repoRoot, selectedContract.scope.read_only);
-  session = {
-    ...snapshot,
-    activeContract: toRepoPath(path.relative(repoRoot, selected)),
-    originalBaselineTreeHash: snapshot.baselineTreeHash
-  };
-  contract = await loadContractFromBaseline(repoRoot, session);
-  await writeSession(repoRoot, session);
-  void vscode.window.showInformationMessage(`Started contract "${selectedContract.name}" from the current working tree.`);
-  await runCheck();
+  session = started.session;
+  contract = started.contract;
+  await syncActiveContractToAgents(repoRoot, started.contract);
+  void vscode.window.showInformationMessage(`Started contract "${started.contract.name}" from the current working tree.`);
+  await runCheck("strict");
   codeLensProvider?.refresh();
 }
 
@@ -508,20 +526,20 @@ async function startContractByName(name: string): Promise<void> {
     return;
   }
 
+  let started;
+  try {
+    started = await engine.startSession(repoRoot, selectedContract.name);
+  } catch (error) {
+    void vscode.window.showErrorMessage(errorMessage(error));
+    return;
+  }
+
   root = repoRoot;
-  contract = selectedContract;
-  await ensureIntentMetadataIgnored(repoRoot);
-  await syncActiveContractToAgents(repoRoot, selectedContract);
-  const snapshot = await captureBaseline(repoRoot, selectedContract.scope.read_only);
-  session = {
-    ...snapshot,
-    activeContract: toRepoPath(path.relative(repoRoot, matched)),
-    originalBaselineTreeHash: snapshot.baselineTreeHash
-  };
-  contract = await loadContractFromBaseline(repoRoot, session);
-  await writeSession(repoRoot, session);
-  void vscode.window.showInformationMessage(`Started contract "${selectedContract.name}" from the current working tree.`);
-  await runCheck();
+  session = started.session;
+  contract = started.contract;
+  await syncActiveContractToAgents(repoRoot, started.contract);
+  void vscode.window.showInformationMessage(`Started contract "${started.contract.name}" from the current working tree.`);
+  await runCheck("strict");
   codeLensProvider?.refresh();
 }
 
@@ -541,13 +559,9 @@ async function stopContract(): Promise<void> {
     statusBar.update(undefined, []);
     return;
   }
-  await releaseSessionBaselineRefs(root, session);
-  await removeSession(root);
-  try {
-    await fs.unlink(path.join(root, ".intent", ".violations.md"));
-  } catch (error) {
-    if (!isMissing(error)) throw error;
-  }
+  const activeRoot = root;
+  await engine.stopSession(activeRoot);
+  await clearActiveContractFromAgents(activeRoot);
   session = undefined;
   contract = undefined;
   changes = [];
@@ -559,7 +573,6 @@ async function stopContract(): Promise<void> {
   statusBar.update(undefined, []);
   if (MissionControlDashboardPanel.currentPanel) void MissionControlDashboardPanel.currentPanel.refresh();
   if (ArchitectureInspectorPanel.currentPanel) void ArchitectureInspectorPanel.currentPanel.refresh();
-  if (root) void clearActiveContractFromAgents(root);
   codeLensProvider?.refresh();
   void vscode.window.showInformationMessage("Stopped the active Intent Contract.");
 }
@@ -606,7 +619,11 @@ async function configureAgents(context: vscode.ExtensionContext): Promise<void> 
   }
 }
 
-async function runCheck(): Promise<void> {
+let nextCheckMode: SnapshotMode = "strict";
+
+async function runCheck(mode: SnapshotMode = "strict"): Promise<void> {
+  if (mode === "strict") nextCheckMode = "strict";
+  else if (!checkQueued) nextCheckMode = "fast";
   checkQueued = true;
   if (checkRunning) {
     return new Promise<void>((resolve) => {
@@ -617,9 +634,11 @@ async function runCheck(): Promise<void> {
   try {
     while (checkQueued) {
       checkQueued = false;
+      const runMode = nextCheckMode;
+      nextCheckMode = "strict";
       const currentResolvers = queuedResolvers;
       queuedResolvers = [];
-      await performCheck();
+      await performCheck(runMode);
       for (const resolve of currentResolvers) resolve();
     }
   } finally {
@@ -630,7 +649,7 @@ async function runCheck(): Promise<void> {
   }
 }
 
-async function performCheck(): Promise<void> {
+async function performCheck(snapshotMode: SnapshotMode = "strict"): Promise<void> {
   if (!root) {
     treeProvider?.setState(false, [], new Map());
     statusBar?.update(undefined, []);
@@ -639,13 +658,14 @@ async function performCheck(): Promise<void> {
   const savedSession = await readSession(root);
   if (!savedSession) {
     if (session) {
+      engine.sessions.clear(root);
       session = undefined;
       contract = undefined;
       changes = [];
       findings = [];
       waivers = new Map();
       latestArchitectureAnalysis = undefined;
-      diagnostics.update(undefined, []);
+          diagnostics.update(undefined, []);
       treeProvider?.setState(false, [], new Map());
       statusBar?.update(undefined, []);
       if (MissionControlDashboardPanel.currentPanel) void MissionControlDashboardPanel.currentPanel.refresh();
@@ -667,61 +687,63 @@ async function performCheck(): Promise<void> {
     session = pinnedSession;
   }
   try {
+    const totalStart = Date.now();
     const activePolicyTree = policyTreeHash(session);
-    const currentTreeHash = await createWorkingTreeSnapshot(root, contract.scope.read_only);
+    const snapshotStart = Date.now();
+    const currentTreeHash = await createWorkingTreeSnapshot(root, contract.scope.read_only, { mode: snapshotMode });
+    const snapshotMs = Date.now() - snapshotStart;
+
+    const diffStart = Date.now();
     const diff = await diffTrees(root, activePolicyTree, currentTreeHash);
-    const nextFindings = await detectFindingsForWorkspace(root, activePolicyTree, diff, contract, session.activeContract);
+    const diffMs = Date.now() - diffStart;
+
+    const detectStart = Date.now();
+    const detailed = await detectFindingsForWorkspaceDetailed(root, activePolicyTree, diff, contract, session.activeContract);
+    const detectMs = Date.now() - detectStart;
+
     const config = vscode.workspace.getConfiguration("intentContract");
-    const userIgnored = config.get<string[]>("ignoredPaths", []);
-    const severityOverrides = config.get<Record<string, "error" | "warning">>("severityOverrides", {});
-    let filteredFindings = nextFindings;
-    if (userIgnored && userIgnored.length > 0) {
-      filteredFindings = filteredFindings.filter((f) => {
-        return !userIgnored.some((pattern) =>
-          picomatch.isMatch(f.file.replace(/\\/g, "/"), pattern.replace(/\\/g, "/"), { dot: true })
-        );
-      });
+    const localIgnored = config.get<string[]>("ignoredPaths", []);
+    const localSeverityOverrides = config.get<Record<string, "error" | "warning">>("severityOverrides", {});
+    if ((localIgnored && localIgnored.length > 0) || (localSeverityOverrides && Object.keys(localSeverityOverrides).length > 0)) {
+      output.appendLine(
+        "[Policy Parity Notice] Workspace settings intentContract.ignoredPaths / intentContract.severityOverrides " +
+        "do not override baseline contract enforcement (to keep VS Code, CLI, MCP, and Git hooks aligned). " +
+        "Configure 'ignore' or 'severity_overrides' inside the contract YAML instead."
+      );
     }
-    if (severityOverrides && Object.keys(severityOverrides).length > 0) {
-      for (const finding of filteredFindings) {
-        const ruleOverride = finding.rule ? severityOverrides[finding.rule] : undefined;
-        const override = ruleOverride ?? severityOverrides[finding.detector];
-        if (override === "error" || override === "warning") {
-          finding.severity = override;
-        }
-      }
-    }
+    const filteredFindings = detailed.findings;
     const nextWaivers = await readWaiversForContract(root, contract.allow_exceptions);
-    const active = filteredFindings.filter((finding) => !nextWaivers.has(finding.id));
+    const active = filterActiveFindings(filteredFindings, nextWaivers);
+    const totalMs = Date.now() - totalStart;
     changes = diff.changes;
     findings = filteredFindings;
     waivers = nextWaivers;
+    latestArchitectureAnalysis = (contract.architecture && contract.forbid.includes("architecture_drift"))
+      ? detailed.architectureAnalysis
+      : undefined;
+    engine.sessions.update(root, {
+      session,
+      contract,
+      findings: filteredFindings,
+      changes: diff.changes,
+      waivers: nextWaivers,
+      architectureAnalysis: latestArchitectureAnalysis,
+      lastCheckedTree: currentTreeHash,
+      lastTimings: { snapshotMs, diffMs, detectMs, totalMs }
+    });
     diagnostics.update(root, active);
     treeProvider.setState(true, filteredFindings, nextWaivers);
     statusBar.update(contract.name, active);
     await writeViolationSummary(root, filteredFindings, nextWaivers);
 
-    if (contract.architecture && contract.forbid.includes("architecture_drift")) {
-      try {
-        latestArchitectureAnalysis = await analyzeArchitectureDrift(
-          root,
-          activePolicyTree,
-          diff,
-          contract,
-          session.activeContract
-        );
-      } catch {
-        latestArchitectureAnalysis = undefined;
-      }
-    } else {
-      latestArchitectureAnalysis = undefined;
-    }
-
     if (MissionControlDashboardPanel.currentPanel) void MissionControlDashboardPanel.currentPanel.refresh();
     if (ArchitectureInspectorPanel.currentPanel) void ArchitectureInspectorPanel.currentPanel.refresh();
     codeLensProvider?.refresh();
 
-    output.appendLine(`[${new Date().toISOString()}] Checked ${diff.changes.length} changed file(s); ${active.length} active finding(s).`);
+    output.appendLine(
+      `[${new Date().toISOString()}] Checked ${diff.changes.length} changed file(s); ${active.length} active finding(s) ` +
+      `(mode=${snapshotMode}, snapshot=${snapshotMs}ms, diff=${diffMs}ms, detect=${detectMs}ms, total=${totalMs}ms).`
+    );
   } catch (error) {
     const message = `Intent Contract check failed: ${errorMessage(error)}`;
     output.appendLine(message);
@@ -738,21 +760,11 @@ async function exportArchitectureDriftDiagram(): Promise<void> {
     void vscode.window.showWarningMessage("The active contract does not enable architecture_drift.");
     return;
   }
-  await runCheck();
+  await runCheck("strict");
   try {
-    const activePolicyTree = policyTreeHash(session);
-    const currentTreeHash = await createWorkingTreeSnapshot(root, contract.scope.read_only);
-    const currentDiff = await diffTrees(root, activePolicyTree, currentTreeHash);
-    changes = currentDiff.changes;
-    const analysis = await analyzeArchitectureDrift(
-      root,
-      activePolicyTree,
-      currentDiff,
-      contract,
-      session.activeContract
-    );
-    if (!analysis.graph.nodes.size) {
-      throw new Error(analysis.findings[0]?.message ?? "The architecture diagram contains no recognized nodes.");
+    const analysis = latestArchitectureAnalysis;
+    if (!analysis || !analysis.graph.nodes.size) {
+      throw new Error(analysis?.findings[0]?.message ?? "The architecture diagram contains no recognized nodes.");
     }
     const diagram = renderArchitectureDriftDiagram(analysis.graph, analysis.violations, contract.architecture.diagram);
     const outputPath = path.join(root, ".intent", ".architecture-drift.mmd");
@@ -777,21 +789,59 @@ async function exportArchitectureDriftDiagram(): Promise<void> {
   }
 }
 
+async function syncActiveWorkspaceFolder(uri: vscode.Uri): Promise<void> {
+  const folder = vscode.workspace.getWorkspaceFolder(uri);
+  if (!folder) return;
+  let repoRoot: string;
+  try {
+    repoRoot = await findRepositoryRoot(folder.uri.fsPath);
+  } catch {
+    return;
+  }
+  if (root && engine.sessions.normalizeKey(repoRoot) === engine.sessions.normalizeKey(root)) return;
+  root = repoRoot;
+  engine.sessions.setActiveRoot(repoRoot);
+  const cached = engine.sessions.get(repoRoot);
+  if (cached?.session && cached.contract) {
+    session = cached.session;
+    contract = cached.contract;
+    findings = cached.findings;
+    changes = cached.changes;
+    waivers = cached.waivers;
+    latestArchitectureAnalysis = cached.architectureAnalysis;
+    const active = filterActiveFindings(findings, waivers);
+    diagnostics.update(root, active);
+    treeProvider.setState(true, findings, waivers);
+    statusBar.update(contract.name, active);
+    codeLensProvider?.refresh();
+    return;
+  }
+  await restoreSession();
+}
+
 async function restoreSession(): Promise<void> {
-  const repoRoot = await workspaceRepositoryRoot(false);
+  const repoRoot = root ?? await workspaceRepositoryRoot(false);
   if (!repoRoot) return;
   root = repoRoot;
+  engine.sessions.setActiveRoot(repoRoot);
   try {
     const existingSession = await readSession(repoRoot);
     const savedSession = existingSession ? await ensurePolicyBaselineRef(repoRoot, existingSession) : undefined;
     if (!savedSession) {
+      session = undefined;
+      contract = undefined;
+      findings = [];
+      changes = [];
+      waivers = new Map();
+      latestArchitectureAnalysis = undefined;
+          diagnostics.update(undefined, []);
       statusBar.update(undefined, []);
       treeProvider.setState(false, [], new Map());
       return;
     }
     session = savedSession;
     contract = await loadContractFromBaseline(repoRoot, savedSession);
-    await runCheck();
+    await runCheck("strict");
   } catch (error) {
     output.appendLine(`Could not restore the saved contract session: ${errorMessage(error)}`);
     void vscode.window.showWarningMessage(`Could not restore the saved Intent Contract: ${errorMessage(error)}`);
@@ -835,11 +885,6 @@ function isIgnored(uri: vscode.Uri): boolean {
   if (segments.some((part) => part === ".git" || part === "node_modules" || part === "dist" || part === "out" || part === "build")) {
     return true;
   }
-  const config = vscode.workspace.getConfiguration("intentContract");
-  const userIgnored = config.get<string[]>("ignoredPaths", []);
-  if (userIgnored && userIgnored.length > 0) {
-    if (userIgnored.some((pattern) => picomatch.isMatch(relative, pattern.replace(/\\/g, "/"), { dot: true }))) return true;
-  }
   return false;
 }
 
@@ -879,6 +924,3 @@ async function loadContractFromBaseline(repoRoot: string, savedSession: Contract
   return parseContract(buffer.toString("utf8"), path.basename(savedSession.activeContract));
 }
 
-function isMissing(error: unknown): boolean {
-  return typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT";
-}

@@ -19,7 +19,8 @@ export function detectHighRiskFiles(changes: FileChange[], contract: Contract): 
         "high_risk_files", file, rule, diffEvidence(change), "error",
         `High-risk file changed: ${file}`,
         changedLine(change),
-        "Review this high-risk change with the contract owner and restore the baseline unless the change was explicitly approved."
+        "Review this high-risk change with the contract owner and restore the baseline unless the change was explicitly approved.",
+        file
       ));
     }
   }

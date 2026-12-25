@@ -57,6 +57,15 @@ if (isMaster && !noBump) {
   console.log(`📌 Auto-upgrading version: ${currentVersion} -> ${targetVersion} (${bumpType})`);
   pkg.version = targetVersion;
   fs.writeFileSync(packageJsonPath, JSON.stringify(pkg, null, 2) + '\n', 'utf-8');
+  const packageLockPath = path.join(rootDir, 'package-lock.json');
+  if (fs.existsSync(packageLockPath)) {
+    const lock = JSON.parse(fs.readFileSync(packageLockPath, 'utf-8').replace(/^\uFEFF/, ''));
+    lock.version = targetVersion;
+    if (lock.packages && lock.packages['']) {
+      lock.packages[''].version = targetVersion;
+    }
+    fs.writeFileSync(packageLockPath, JSON.stringify(lock, null, 2) + '\n', 'utf-8');
+  }
 } else if (isMaster && noBump) {
   console.log(`🚀 MASTER BUILD (--no-bump specified)`);
   console.log(`📌 Preserving version: ${currentVersion}`);

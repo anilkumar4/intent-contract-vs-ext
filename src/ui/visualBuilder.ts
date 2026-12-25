@@ -6,6 +6,7 @@ import { findRepositoryRoot } from "../git/cli";
 import { ensureIntentMetadataIgnored } from "../contract/template";
 import { contractSchema, type Contract } from "../contract/schema";
 import { parseArchitectureDiagram } from "../architecture/diagramParser";
+import { buildCspMeta, createNonce, escapeHtml, escapeJsonForScript } from "./webviewSecurity";
 
 export interface DiscoveredDiagramNode {
   id: string;
@@ -112,7 +113,25 @@ export class VisualContractBuilderPanel {
   private async resolveRoot(): Promise<string | undefined> {
     const folders = vscode.workspace.workspaceFolders;
     if (!folders || folders.length === 0) return undefined;
-    return await findRepositoryRoot(folders[0].uri.fsPath);
+    const activeUri = vscode.window.activeTextEditor?.document.uri;
+    if (activeUri && activeUri.scheme === "file") {
+      const activeFolder = vscode.workspace.getWorkspaceFolder(activeUri);
+      if (activeFolder) {
+        try {
+          return await findRepositoryRoot(activeFolder.uri.fsPath);
+        } catch {
+          // Fall back to scanning folders
+        }
+      }
+    }
+    for (const folder of folders) {
+      try {
+        return await findRepositoryRoot(folder.uri.fsPath);
+      } catch {
+        continue;
+      }
+    }
+    return undefined;
   }
 
   private async discoverDiagrams(root: string): Promise<DiscoveredDiagram[]> {
@@ -316,11 +335,11 @@ export class VisualContractBuilderPanel {
 
   private renderHtml(context: { diagrams: DiscoveredDiagram[]; activeSymbols: string[]; detectedFolders: string[] }): string {
     const symbolBadges = context.activeSymbols.map(
-      (s) => `<button type="button" class="badge-btn" onclick="addSymbol('${escapeHtml(s)}')">+ ${escapeHtml(s)}</button>`
+      (s) => `<button type="button" class="badge-btn" data-add-symbol="${escapeHtml(s)}">+ ${escapeHtml(s)}</button>`
     ).join(" ");
 
     const folderBadges = context.detectedFolders.map(
-      (f) => `<button type="button" class="badge-btn" onclick="addModifyPath('${escapeHtml(f)}')">+ ${escapeHtml(f)}</button>`
+      (f) => `<button type="button" class="badge-btn" data-add-modify="${escapeHtml(f)}">+ ${escapeHtml(f)}</button>`
     ).join(" ");
 
     const diagramOptions = [
@@ -328,11 +347,15 @@ export class VisualContractBuilderPanel {
       ...context.diagrams.map((d) => `<option value="${escapeHtml(d.path)}">${escapeHtml(d.path)} (${d.nodes.length} nodes)</option>`)
     ].join("");
 
+    const nonce = createNonce();
+    const cspSource = this.panel.webview.cspSource ?? "";
+
     return `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  ${buildCspMeta(cspSource, nonce)}
   <title>Intent Contract: Visual Builder</title>
   <style>
     :root {
@@ -594,7 +617,7 @@ export class VisualContractBuilderPanel {
     <div class="form-group" id="diagramGroup" style="display: none;">
       <label for="diagram">Architecture Diagram</label>
       <div class="hint">Select a diagram from your repository to enforce:</div>
-      <select id="diagram" onchange="renderSelectedDiagramNodes()">${diagramOptions}</select>
+      <select id="diagram">${diagramOptions}</select>
       <div id="diagramNodesSection" style="margin-top: 12px; display: none;">
         <label>Diagram Nodes & Scoping Shortcuts</label>
         <div class="hint">Click to add node paths to modify scope or lock as read-only:</div>
@@ -613,24 +636,39 @@ export class VisualContractBuilderPanel {
     </div>
 
     <div class="actions-bar">
-      <button type="button" class="btn btn-primary" onclick="submitContract('saveAndStart')">
+      <button type="button" class="btn btn-primary" data-submit-command="saveAndStart">
         ▶ Save & Start Session
       </button>
-      <button type="button" class="btn btn-secondary" onclick="submitContract('saveOnly')">
+      <button type="button" class="btn btn-secondary" data-submit-command="saveOnly">
         💾 Save Contract Template
       </button>
-      <button type="button" class="btn btn-secondary" onclick="submitContract('copyPrompt')">
+      <button type="button" class="btn btn-secondary" data-submit-command="copyPrompt">
         📋 Copy AI Agent Prompt
       </button>
     </div>
   </form>
 
-  <script>
+  <script nonce="${nonce}">
     const vscode = acquireVsCodeApi();
-    const diagramsData = ${JSON.stringify(context.diagrams)};
+    const diagramsData = ${escapeJsonForScript(context.diagrams)};
 
     const archDriftCheckbox = document.getElementById('forbidArchDrift');
     const diagramGroup = document.getElementById('diagramGroup');
+    const diagramSelect = document.getElementById('diagram');
+
+    if (diagramSelect) {
+      diagramSelect.addEventListener('change', () => renderSelectedDiagramNodes());
+    }
+    document.addEventListener('click', (event) => {
+      const target = event.target instanceof Element ? event.target.closest('button') : null;
+      if (!target) return;
+      const sym = target.getAttribute('data-add-symbol');
+      if (sym !== null) { addSymbol(sym); return; }
+      const mod = target.getAttribute('data-add-modify');
+      if (mod !== null) { addModifyPath(mod); return; }
+      const submitCmd = target.getAttribute('data-submit-command');
+      if (submitCmd) { submitContract(submitCmd); }
+    });
 
     archDriftCheckbox.addEventListener('change', () => {
       diagramGroup.style.display = archDriftCheckbox.checked ? 'block' : 'none';
@@ -648,22 +686,40 @@ export class VisualContractBuilderPanel {
 
       if (!diagram || !diagram.nodes || diagram.nodes.length === 0) {
         section.style.display = 'none';
-        container.innerHTML = '';
+        container.replaceChildren();
         return;
       }
 
       section.style.display = 'block';
-      container.innerHTML = diagram.nodes.map(function(n) {
-        var pathsJson = JSON.stringify(n.paths).replace(/"/g, '&quot;');
-        return '<div class="node-card">' +
-          '<div class="node-card-title">Node: ' + (n.label || n.id) + '</div>' +
-          '<div class="node-card-paths">' + n.paths.join(', ') + '</div>' +
-          '<div class="node-card-actions">' +
-            '<button type="button" class="badge-btn" onclick="addNodePaths(' + pathsJson + ', \\'modify\\')">+ Modify</button>' +
-            '<button type="button" class="badge-btn" onclick="addNodePaths(' + pathsJson + ', \\'readOnly\\')">🔒 Read-Only</button>' +
-          '</div>' +
-        '</div>';
-      }).join('');
+      container.replaceChildren();
+      for (const n of diagram.nodes) {
+        const card = document.createElement('div');
+        card.className = 'node-card';
+        const title = document.createElement('div');
+        title.className = 'node-card-title';
+        title.textContent = 'Node: ' + (n.label || n.id);
+        const pathsDiv = document.createElement('div');
+        pathsDiv.className = 'node-card-paths';
+        pathsDiv.textContent = (n.paths || []).join(', ');
+        const actions = document.createElement('div');
+        actions.className = 'node-card-actions';
+
+        const modBtn = document.createElement('button');
+        modBtn.type = 'button';
+        modBtn.className = 'badge-btn';
+        modBtn.textContent = '+ Modify';
+        modBtn.addEventListener('click', () => addNodePaths(n.paths || [], 'modify'));
+
+        const roBtn = document.createElement('button');
+        roBtn.type = 'button';
+        roBtn.className = 'badge-btn';
+        roBtn.textContent = '🔒 Read-Only';
+        roBtn.addEventListener('click', () => addNodePaths(n.paths || [], 'readOnly'));
+
+        actions.append(modBtn, roBtn);
+        card.append(title, pathsDiv, actions);
+        container.append(card);
+      }
     }
 
     function addNodePaths(paths, targetId) {
@@ -767,13 +823,4 @@ export class VisualContractBuilderPanel {
 </body>
 </html>`;
   }
-}
-
-function escapeHtml(text: string): string {
-  return text
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#039;");
 }

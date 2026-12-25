@@ -28,7 +28,7 @@ vi.mock("vscode", () => {
     dispose: () => void;
   }> = [];
   const createdPanels: Array<{
-    webview: { html: string; asWebviewUri: (uri: { fsPath: string }) => string; onDidReceiveMessage: () => void };
+    webview: { html: string; cspSource: string; asWebviewUri: (uri: { fsPath: string }) => string; onDidReceiveMessage: () => void };
     onDidDispose: () => void;
     reveal: () => void;
     dispose: () => void;
@@ -72,6 +72,7 @@ vi.mock("vscode", () => {
         const panel = {
           webview: {
             html: "",
+            cspSource: "vscode-webview://local",
             asWebviewUri: (uri: { fsPath: string }) => `vscode-webview://local${uri.fsPath}`,
             onDidReceiveMessage: vi.fn()
           },
@@ -363,6 +364,52 @@ describe("Defects Regression Suite (D1, D8, D11, D16)", () => {
     expect(html).toContain("vscode-webview://local/ext/media/mermaid.min.js");
     expect(html).toContain("startOnLoad: false");
     expect(html).toContain("mermaid.run(");
+    expect(html).toContain("Content-Security-Policy");
+    expect(html).toContain("script-src 'nonce-");
+    expect(html).not.toMatch(/\bonclick=/i);
+    panel.dispose();
+  });
+
+  it("PR4: Architecture Inspector escapes malicious node labels and mermaid source against XSS", async () => {
+    ArchitectureInspectorPanel.currentPanel = undefined;
+    const evilLabel = `Billing</script><img src=x onerror="alert(1)">`;
+    const panel = await ArchitectureInspectorPanel.createOrShow(
+      vscode.Uri.file("/ext") as vscode.Uri,
+      () => ({
+        root: "/workspace",
+        session: {
+          activeContract: ".intent/arch.yaml",
+          baselineTreeHash: "abc",
+          headSha: null,
+          startedAt: new Date().toISOString()
+        } as ContractSession,
+        contract: {
+          name: "arch",
+          intent: "arch",
+          scope: { modify: ["src/**"], read_only: [], modify_symbols: [] },
+          architecture: { diagram: "docs/system.mmd", node_mappings: {}, default_policy: "deny_unlisted_edges" },
+          forbid: ["architecture_drift"],
+          allow_exceptions: true
+        },
+        diagramPath: "docs/system.mmd",
+        analysis: {
+          graph: {
+            nodes: new Map([["Billing", { id: "Billing", label: evilLabel, globs: ["src/billing/**"] }]]),
+            allowedEdges: new Set<`${string}->${string}`>()
+          },
+          violations: [],
+          findings: []
+        }
+      }),
+      async () => {},
+      async () => {}
+    );
+
+    const panels = (vscode.window as unknown as { __panels: Array<{ webview: { html: string } }> }).__panels;
+    const html = panels[panels.length - 1].webview.html;
+    expect(html).not.toContain('<img src=x onerror=');
+    expect(html).not.toContain('</script><img');
+    expect(html).not.toMatch(/\bonclick=/i);
     panel.dispose();
   });
 });

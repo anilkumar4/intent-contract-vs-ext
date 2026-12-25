@@ -2,7 +2,8 @@ import * as vscode from "vscode";
 import type { Finding, FileChange } from "../detectors/types";
 import type { Contract } from "../contract/schema";
 import type { ContractSession } from "../state/session";
-import type { Waiver } from "../state/waivers";
+import { filterActiveFindings, type Waiver } from "../state/waivers";
+import { buildCspMeta, createNonce, escapeHtml } from "./webviewSecurity";
 
 export interface DashboardContext {
   root: string | undefined;
@@ -137,7 +138,7 @@ export class MissionControlDashboardPanel {
       void vscode.window.showWarningMessage("No active contract session.");
       return;
     }
-    const activeFindings = ctx.findings.filter((f) => !ctx.waivers.has(f.id));
+    const activeFindings = filterActiveFindings(ctx.findings, ctx.waivers);
     if (activeFindings.length === 0) {
       void vscode.window.showInformationMessage("Workspace is 100% compliant! No corrective prompt needed.");
       return;
@@ -174,11 +175,16 @@ export class MissionControlDashboardPanel {
 
   private renderHtml(ctx: DashboardContext): string {
     const isActive = Boolean(ctx.session && ctx.contract);
-    const activeFindings = ctx.findings.filter((f) => !ctx.waivers.has(f.id));
+    const activeFindings = filterActiveFindings(ctx.findings, ctx.waivers);
     const errorCount = activeFindings.filter((f) => f.severity === "error").length;
     const warningCount = activeFindings.filter((f) => f.severity === "warning").length;
 
     const scopeFindings = activeFindings.filter((f) => f.detector === "scope" || f.detector === "symbol_scope");
+    const revertableScopeFiles = new Set(
+      activeFindings
+        .filter((f) => f.detector === "scope" && (f.rule === "outside_modify" || f.rule === "read_only"))
+        .map((f) => f.file)
+    );
     const testFindings = activeFindings.filter((f) => f.detector === "test_weakening" || f.detector === "tautological_tests");
     const depFindings = activeFindings.filter((f) => f.detector === "dependencies");
     const archFindings = activeFindings.filter((f) => f.detector === "architecture_drift");
@@ -193,11 +199,15 @@ export class MissionControlDashboardPanel {
       ? new Date(ctx.session.startedAt).toLocaleTimeString()
       : "N/A";
 
+    const nonce = createNonce();
+    const cspSource = this.panel.webview.cspSource ?? "";
+
     return `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  ${buildCspMeta(cspSource, nonce)}
   <title>Intent Contract: Mission Control</title>
   <style>
     :root {
@@ -360,15 +370,15 @@ export class MissionControlDashboardPanel {
   </div>
 
   <div class="toolbar">
-    <button class="btn btn-primary" onclick="sendMessage('recheck')">🔄 Re-check Now</button>
-    ${isActive ? `<button class="btn btn-secondary" onclick="sendMessage('copyAgentPrompt')">📋 Copy Prompt for Agent</button>` : ""}
-    ${isActive ? `<button class="btn btn-secondary" onclick="sendMessage('exportReport')">📑 Export Compliance Report</button>` : ""}
-    ${isActive && activeFindings.length > 0 ? `<button class="btn btn-secondary" onclick="sendMessage('revertOutOfScope')">⚡ Revert Out-of-Scope Files</button>` : ""}
-    ${isActive ? `<button class="btn btn-danger" onclick="sendMessage('stopContract')">⏹ Stop Session</button>` : `<button class="btn btn-primary" onclick="sendMessage('openVisualBuilder')">⚡ Open Visual Contract Builder</button>`}
-    <button class="btn btn-secondary" onclick="sendMessage('configureAgents')">🤖 Configure Agents & Hooks</button>
-    <button class="btn btn-secondary" onclick="sendMessage('openWalkthrough')">🚀 Getting Started Walkthrough</button>
-    <button class="btn btn-secondary" onclick="sendMessage('openGuide')">📖 Vibe Coding Guide</button>
-    <button class="btn btn-secondary" onclick="sendMessage('reportIssue')">🐛 Report Issue / Feedback</button>
+    <button class="btn btn-primary" data-command="recheck">🔄 Re-check Now</button>
+    ${isActive ? `<button class="btn btn-secondary" data-command="copyAgentPrompt">📋 Copy Prompt for Agent</button>` : ""}
+    ${isActive ? `<button class="btn btn-secondary" data-command="exportReport">📑 Export Compliance Report</button>` : ""}
+    ${isActive && revertableScopeFiles.size > 0 ? `<button class="btn btn-secondary" data-command="revertOutOfScope">⚡ Revert Out-of-Scope Files (${revertableScopeFiles.size})</button>` : ""}
+    ${isActive ? `<button class="btn btn-danger" data-command="stopContract">⏹ Stop Session</button>` : `<button class="btn btn-primary" data-command="openVisualBuilder">⚡ Open Visual Contract Builder</button>`}
+    <button class="btn btn-secondary" data-command="configureAgents">🤖 Configure Agents & Hooks</button>
+    <button class="btn btn-secondary" data-command="openWalkthrough">🚀 Getting Started Walkthrough</button>
+    <button class="btn btn-secondary" data-command="openGuide">📖 Vibe Coding Guide</button>
+    <button class="btn btn-secondary" data-command="reportIssue">🐛 Report Issue / Feedback</button>
   </div>
 
   <div class="grid-scorecards">
@@ -401,7 +411,7 @@ export class MissionControlDashboardPanel {
       <div class="card-value" style="color: ${archFindings.length === 0 ? "var(--success)" : "var(--danger)"};">
         ${archFindings.length === 0 ? "✅ 0 Drift" : `⚠️ ${archFindings.length} Violations`}
       </div>
-      <div class="card-hint">${ctx.contract?.architecture ? ctx.contract.architecture.diagram : "Diagram policy disabled"}</div>
+      <div class="card-hint">${escapeHtml(ctx.contract?.architecture ? ctx.contract.architecture.diagram : "Diagram policy disabled")}</div>
     </div>
   </div>
 
@@ -435,11 +445,14 @@ export class MissionControlDashboardPanel {
     </div>
   `}
 
-  <script>
+  <script nonce="${nonce}">
     const vscode = acquireVsCodeApi();
-    function sendMessage(command) {
-      vscode.postMessage({ command });
-    }
+    document.addEventListener('click', (event) => {
+      const target = event.target instanceof Element ? event.target.closest('button[data-command]') : null;
+      if (!target) return;
+      const command = target.getAttribute('data-command');
+      if (command) vscode.postMessage({ command });
+    });
   </script>
 </body>
 </html>`;
@@ -477,11 +490,3 @@ export function formatTestFidelityHint(findings: Finding[]): string {
   return "Weakened assertions or skipped tests";
 }
 
-function escapeHtml(text: string): string {
-  return text
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#039;");
-}

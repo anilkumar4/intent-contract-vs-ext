@@ -1,6 +1,6 @@
 import * as vscode from "vscode";
 import type { Finding } from "../detectors/types";
-import type { Waiver } from "../state/waivers";
+import { filterActiveFindings, findWaiverForFinding, type Waiver } from "../state/waivers";
 
 type TreeNode = FileGroupNode | WaivedGroupNode | FindingNode | EmptyNode;
 
@@ -85,12 +85,13 @@ export class FindingsTreeProvider implements vscode.TreeDataProvider<TreeNode> {
       return element.findings.map((finding) => ({ kind: "finding", finding }));
     }
     if (element?.kind === "waivedGroup") {
-      return element.findings.map((finding) => ({ kind: "finding", finding, waiver: this.waivers.get(finding.id) }));
+      return element.findings.map((finding) => ({ kind: "finding", finding, waiver: findWaiverForFinding(finding, this.waivers) }));
     }
     if (element) return [];
 
-    const activeFindings = this.findings.filter((finding) => !this.waivers.has(finding.id));
-    const waivedFindings = this.findings.filter((finding) => this.waivers.has(finding.id));
+    const activeFindings = filterActiveFindings(this.findings, this.waivers);
+    const activeIds = new Set(activeFindings.map((finding) => finding.id));
+    const waivedFindings = this.findings.filter((finding) => !activeIds.has(finding.id));
     const groups = new Map<string, Finding[]>();
     for (const finding of activeFindings) {
       const list = groups.get(finding.file) ?? [];

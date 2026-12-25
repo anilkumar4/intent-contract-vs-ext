@@ -1,0 +1,137 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://intent-contract.local/schemas/intent-contract.schema.json",
+  "title": "Intent Contract",
+  "description": "Local deterministic task boundary contract for autonomous AI coding agents.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["name", "intent", "scope"],
+  "properties": {
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Unique identifier for this task contract."
+    },
+    "intent": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Short human-readable goal describing the intended change."
+    },
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["modify"],
+      "properties": {
+        "modify": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 },
+          "description": "Glob patterns for paths permitted to be modified. Supports !negation overrides."
+        },
+        "read_only": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "default": [],
+          "description": "Glob patterns for protected paths that trigger errors when modified."
+        },
+        "modify_symbols": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "default": [],
+          "description": "Optional allowlist of symbol names (or path::symbol) permitted to change inside modify scope."
+        }
+      }
+    },
+    "architecture": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["diagram", "node_mappings", "default_policy"],
+      "properties": {
+        "diagram": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Repository-relative path to a Mermaid (.mmd / .md#heading) or Draw.io (.drawio / .dio / .drawio.svg) architecture diagram."
+        },
+        "node_mappings": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "minItems": 1,
+            "items": { "type": "string", "minLength": 1 }
+          },
+          "description": "Mapping from diagram node IDs or labels to repository file glob patterns."
+        },
+        "default_policy": {
+          "type": "string",
+          "const": "deny_unlisted_edges",
+          "description": "Reject cross-module imports not explicitly drawn as directed arrows in the baseline diagram."
+        }
+      }
+    },
+    "high_risk": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "include": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "default": [],
+          "description": "Additional glob patterns treated as high-risk files."
+        },
+        "exclude": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "default": [],
+          "description": "Glob patterns excluded from built-in high-risk classification."
+        }
+      }
+    },
+    "forbid": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "new_dependencies",
+          "test_weakening",
+          "high_risk_files",
+          "architecture_drift"
+        ]
+      },
+      "default": [],
+      "description": "Deterministic safety detectors enabled for this contract."
+    },
+    "ignore": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "description": "Repository-relative glob patterns excluded from findings across VS Code, CLI, MCP, and Git hooks."
+    },
+    "severity_overrides": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string",
+        "enum": ["error", "warning"]
+      },
+      "description": "Rule- or detector-specific severity overrides enforced consistently across all surfaces."
+    },
+    "allow_exceptions": {
+      "type": "boolean",
+      "default": false,
+      "description": "Whether documented waivers in .intent/waivers.json may suppress findings for this contract."
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "forbid": {
+            "contains": { "const": "architecture_drift" }
+          }
+        },
+        "required": ["forbid"]
+      },
+      "then": {
+        "required": ["architecture"]
+      }
+    }
+  ]
+}

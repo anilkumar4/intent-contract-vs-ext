@@ -10,3 +10,4 @@ dist/*.map
 !LICENSE
 !icon.png
 !media/**
+!schemas/**

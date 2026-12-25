@@ -24,14 +24,16 @@ export function detectScope(changes: FileChange[], contract: Contract): Finding[
             ? `Policy integrity violation: ${normalized} is part of the Intent Contract configuration and cannot be modified during a session`
             : `File is declared read-only by the contract`,
           changedLine(change),
-          "Restore this file to the captured baseline or obtain explicit approval to change this read-only path."
+          "Restore this file to the captured baseline or obtain explicit approval to change this read-only path.",
+          normalized
         ));
       } else if (!matchesPatterns(normalized, contract.scope.modify)) {
         findings.push(makeFinding(
           "scope", normalized, "outside_modify", diffEvidence(change), "warning",
           `File is outside the permitted modify scope`,
           changedLine(change),
-          "Move the change into scope.modify or obtain explicit approval to expand the contract scope."
+          "Move the change into scope.modify or obtain explicit approval to expand the contract scope.",
+          normalized
         ));
       }
     }

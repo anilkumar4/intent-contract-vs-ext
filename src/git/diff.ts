@@ -1,4 +1,4 @@
-import { gitBuffer, gitText } from "./cli";
+import { gitText, readBlobsBatch } from "./cli";
 import type { ChangeStatus, DiffHunk, DiffHunkLine, DiffLine, FileChange, ParsedDiff } from "../detectors/types";
 import { toRepoPath } from "../util/paths";
 
@@ -67,33 +67,29 @@ export async function diffTrees(root: string, baselineTreeHash: string, currentT
     ])
   ]);
   const parsed = parseUnifiedDiff(nameStatusOutput, patch);
-  await Promise.all(parsed.changes.map(async (change) => {
-    if (change.binary) return;
-    const tasks: Promise<void>[] = [];
+  const objectIds: string[] = [];
+  for (const change of parsed.changes) {
+    if (change.binary) continue;
     if (change.oldFile && change.status !== "A" && change.status !== "C") {
-      tasks.push(readTreeText(root, baselineTreeHash, change.oldFile).then((text) => {
-        change.beforeContent = text;
-      }));
+      objectIds.push(`${baselineTreeHash}:${change.oldFile}`);
     }
     if (change.newFile && change.status !== "D") {
-      tasks.push(readTreeText(root, currentTreeHash, change.newFile).then((text) => {
-        change.afterContent = text;
-      }));
+      objectIds.push(`${currentTreeHash}:${change.newFile}`);
     }
-    await Promise.all(tasks);
-  }));
-  return parsed;
-}
-
-async function readTreeText(root: string, treeHash: string, repoPath: string): Promise<string | undefined> {
-  try {
-    const objectId = `${treeHash}:${repoPath}`;
-    const buffer = await gitBuffer(root, ["cat-file", "blob", objectId]);
-    if (buffer.length > 2 * 1024 * 1024 || buffer.includes(0)) return undefined;
-    return buffer.toString("utf8");
-  } catch {
-    return undefined;
   }
+  const blobs = await readBlobsBatch(root, objectIds, 2 * 1024 * 1024);
+  for (const change of parsed.changes) {
+    if (change.binary) continue;
+    if (change.oldFile && change.status !== "A" && change.status !== "C") {
+      const buffer = blobs.get(`${baselineTreeHash}:${change.oldFile}`);
+      if (buffer && !buffer.includes(0)) change.beforeContent = buffer.toString("utf8");
+    }
+    if (change.newFile && change.status !== "D") {
+      const buffer = blobs.get(`${currentTreeHash}:${change.newFile}`);
+      if (buffer && !buffer.includes(0)) change.afterContent = buffer.toString("utf8");
+    }
+  }
+  return parsed;
 }
 
 function parseSection(section: string): { additions: DiffLine[]; deletions: DiffLine[]; hunks: DiffHunk[]; binary: boolean } {

@@ -3,6 +3,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { loadContract, parseContract } from "../src/contract/loader";
 import { contractSchema } from "../src/contract/schema";
+import { detectFindings } from "../src/detectors";
 import { createDefaultContract } from "../src/contract/template";
 
 const temporaryDirectories: string[] = [];
@@ -110,6 +111,29 @@ describe("contract loading", () => {
     expect(parsed.name).toBe("feature-billing");
     expect(parsed.scope.modify_symbols).toEqual(["prorate", "calculateUpgradeDelta"]);
     expect(parsed.allow_exceptions).toBe(true);
+  });
+
+  it("applies contract-level ignore and severity_overrides consistently inside detectFindings", () => {
+    const contract = parseContract([
+      "name: policy-parity",
+      "intent: Keep enforcement consistent across surfaces",
+      "scope:",
+      "  modify: [src/**]",
+      "ignore:",
+      "  - docs/**",
+      "severity_overrides:",
+      "  outside_modify: error"
+    ].join("\n"));
+
+    const findings = detectFindings({
+      changes: [
+        { status: "M", file: "docs/notes.md", additions: [], deletions: [], binary: false },
+        { status: "M", file: "README.md", additions: [], deletions: [], binary: false }
+      ]
+    }, contract);
+
+    expect(findings.find((f) => f.file === "docs/notes.md")).toBeUndefined();
+    expect(findings.find((f) => f.file === "README.md")?.severity).toBe("error");
   });
 });
 

@@ -18,6 +18,8 @@ export const contractSchema = z.object({
     exclude: z.array(z.string().trim().min(1)).default([])
   }).strict().optional(),
   forbid: z.array(z.enum(["new_dependencies", "test_weakening", "high_risk_files", "architecture_drift"])).default([]),
+  ignore: z.array(z.string().trim().min(1)).optional(),
+  severity_overrides: z.record(z.string().trim().min(1), z.enum(["error", "warning"])).optional(),
   allow_exceptions: z.boolean().default(false)
 }).strict().superRefine((contract, context) => {
   if (contract.forbid.includes("architecture_drift") && !contract.architecture) {
