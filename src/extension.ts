@@ -15,7 +15,7 @@ import { findRepositoryRoot, gitBuffer } from "./git/cli";
 import { ensurePolicyBaselineRef, policyTreeHash, revertIntentFile, revertIntentHunk, revertIntentSymbol } from "./runtime/contracts";
 import { saveCheckpoint, listCheckpoints, rollbackToCheckpoint } from "./git/checkpoints";
 import { readSession, type ContractSession } from "./state/session";
-import { extendWaiverTtl, filterActiveFindings, readWaiversForContract, revokeWaiver, type Waiver } from "./state/waivers";
+import { extendWaiverTtl, filterActiveFindings, readCodeowners, readWaiversForContract, revokeWaiver, type Waiver } from "./state/waivers";
 import { generatePrContractSummary } from "./state/prSummary";
 import { writeViolationSummary } from "./state/violations";
 import { copyFindingsForAgent, openFindingDiff, revertFindingFile, waiveFinding, type ActionContext } from "./ui/actions";
@@ -49,6 +49,7 @@ let contract: Contract | undefined;
 let findings: Finding[] = [];
 let changes: FileChange[] = [];
 let waivers = new Map<string, Waiver>();
+let latestCodeowners: Set<string> | undefined;
 let latestArchitectureAnalysis: ArchitectureAnalysis | undefined;
 let checkRunning = false;
 let checkQueued = false;
@@ -112,7 +113,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     vscode.window.registerFileDecorationProvider(fileDecorationProvider),
     vscode.languages.registerHoverProvider(
       { scheme: "file" },
-      new IntentContractHoverProvider(() => ({ root, contract, findings: filterActiveFindings(findings, waivers) }))
+      new IntentContractHoverProvider(() => ({
+        root,
+        contract,
+        findings: filterActiveFindings(findings, waivers, Date.now(), contract, latestCodeowners)
+      }))
     )
   );
   registerChatAndLmIntegration(context, engine, () => root, () => runCheck("strict"));
@@ -152,6 +157,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     getFindings: () => findings,
     getWaivers: () => waivers,
     getAllowExceptions: () => contract?.allow_exceptions ?? false,
+    getContract: () => contract,
     refresh: () => runCheck()
   };
 
@@ -870,11 +876,13 @@ async function performCheck(snapshotMode: SnapshotMode = "strict"): Promise<void
     }
     const filteredFindings = detailed.findings;
     const nextWaivers = await readWaiversForContract(root, contract.allow_exceptions);
-    const active = filterActiveFindings(filteredFindings, nextWaivers);
+    const nextCodeowners = contract.exceptions?.require_approver_codeowners ? await readCodeowners(root) : undefined;
+    const active = filterActiveFindings(filteredFindings, nextWaivers, Date.now(), contract, nextCodeowners);
     const totalMs = Date.now() - totalStart;
     changes = diff.changes;
     findings = filteredFindings;
     waivers = nextWaivers;
+    latestCodeowners = nextCodeowners;
     latestArchitectureAnalysis = (contract.architecture && contract.forbid.includes("architecture_drift"))
       ? detailed.architectureAnalysis
       : undefined;
@@ -894,12 +902,12 @@ async function performCheck(snapshotMode: SnapshotMode = "strict"): Promise<void
     });
     fileDecorationProvider.update({ root, contract, findings: active });
     gutterDecorator.update({ root, findings: active, changes: diff.changes });
-    treeProvider.setState(true, filteredFindings, nextWaivers);
+    treeProvider.setState(true, filteredFindings, nextWaivers, contract, nextCodeowners);
     sessionTreeProvider.update({ root, session, contract, findings: filteredFindings, waivers: nextWaivers, architectureAnalysis: latestArchitectureAnalysis });
     waiversTreeProvider.update({ root, session, contract, findings: filteredFindings, waivers: nextWaivers, architectureAnalysis: latestArchitectureAnalysis });
     pulseTreeProvider.update({ root, session, contract, findings: filteredFindings, waivers: nextWaivers, architectureAnalysis: latestArchitectureAnalysis });
     statusBar.update(contract.name, active);
-    await writeViolationSummary(root, filteredFindings, nextWaivers);
+    await writeViolationSummary(root, filteredFindings, nextWaivers, contract, nextCodeowners);
 
     if (MissionControlDashboardPanel.currentPanel) void MissionControlDashboardPanel.currentPanel.refresh();
     if (ArchitectureInspectorPanel.currentPanel) void ArchitectureInspectorPanel.currentPanel.refresh();
@@ -969,15 +977,28 @@ async function syncActiveWorkspaceFolder(uri: vscode.Uri): Promise<void> {
   engine.sessions.setActiveRoot(repoRoot);
   const cached = engine.sessions.get(repoRoot);
   if (cached?.session && cached.contract) {
+    const nextCodeowners = cached.contract.exceptions?.require_approver_codeowners
+      ? await readCodeowners(repoRoot)
+      : undefined;
+    if (engine.sessions.normalizeKey(root) !== engine.sessions.normalizeKey(repoRoot)) return;
     session = cached.session;
     contract = cached.contract;
     findings = cached.findings;
     changes = cached.changes;
     waivers = cached.waivers;
+    latestCodeowners = nextCodeowners;
     latestArchitectureAnalysis = cached.architectureAnalysis;
-    const active = filterActiveFindings(findings, waivers);
-    diagnostics.update(root, active);
-    treeProvider.setState(true, findings, waivers);
+    const active = filterActiveFindings(findings, waivers, Date.now(), contract, latestCodeowners);
+    diagnostics.update(root, active, {
+      contractFile: session.activeContract,
+      diagramFile: contract.architecture?.diagram
+    });
+    fileDecorationProvider.update({ root, contract, findings: active });
+    gutterDecorator.update({ root, findings: active, changes });
+    treeProvider.setState(true, findings, waivers, contract, latestCodeowners);
+    sessionTreeProvider.update({ root, session, contract, findings, waivers, architectureAnalysis: latestArchitectureAnalysis });
+    waiversTreeProvider.update({ root, session, contract, findings, waivers, architectureAnalysis: latestArchitectureAnalysis });
+    pulseTreeProvider.update({ root, session, contract, findings, waivers, architectureAnalysis: latestArchitectureAnalysis });
     statusBar.update(contract.name, active);
     codeLensProvider?.refresh();
     return;
@@ -1055,7 +1076,7 @@ function isIgnored(uri: vscode.Uri): boolean {
 }
 
 async function chooseCurrentFinding(): Promise<Finding | undefined> {
-  const active = findings.filter((finding) => !waivers.has(finding.id));
+  const active = filterActiveFindings(findings, waivers, Date.now(), contract, latestCodeowners);
   if (active.length === 1) return active[0];
   if (active.length === 0) {
     void vscode.window.showInformationMessage("There are no active findings to open or revert.");

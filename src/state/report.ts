@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { Contract, FileChange, Finding } from "../detectors/types";
 import type { ContractSession } from "./session";
-import { isWaiverActive, type Waiver } from "./waivers";
+import { filterActiveFindings, type Waiver } from "./waivers";
 import { policyTreeHash } from "../runtime/contracts";
 import { matchesPatterns } from "../detectors/scope";
 
@@ -47,10 +47,7 @@ export function generateBadgeSvg(passed: boolean): string {
 }
 
 export function generatePrCommentMarkdown(ctx: ReportContext): string {
-  const activeFindings = ctx.findings.filter((f) => {
-    const w = ctx.waivers.get(f.id);
-    return !w || !isWaiverActive(w);
-  });
+  const activeFindings = filterActiveFindings(ctx.findings, ctx.waivers, Date.now(), ctx.contract);
   const activeErrors = activeFindings.filter((f) => f.severity === "error");
   const isCompliant = activeErrors.length === 0;
 
@@ -82,10 +79,7 @@ export async function generateComplianceReport(ctx: ReportContext, options?: Rep
   const fileDate = timestamp.replace(/[:.]/g, "-");
   const reportPath = path.join(reportsDir, `compliance-report-${fileDate}.md`);
 
-  const activeFindings = ctx.findings.filter((f) => {
-    const w = ctx.waivers.get(f.id);
-    return !w || !isWaiverActive(w);
-  });
+  const activeFindings = filterActiveFindings(ctx.findings, ctx.waivers, Date.now(), ctx.contract);
   const activeErrors = activeFindings.filter((f) => f.severity === "error");
   const activeWarnings = activeFindings.filter((f) => f.severity === "warning");
 
@@ -94,6 +88,8 @@ export async function generateComplianceReport(ctx: ReportContext, options?: Rep
   const testViolations = activeFindings.filter((f) => f.detector === "test_weakening" || f.detector === "tautological_tests");
   const depViolations = activeFindings.filter((f) => f.detector === "dependencies");
   const archViolations = activeFindings.filter((f) => f.detector === "architecture_drift");
+  const apiViolations = activeFindings.filter((f) => f.detector === "api_contract");
+  const migrationViolations = activeFindings.filter((f) => f.detector === "migrations");
 
   const isCompliant = activeErrors.length === 0;
   const overallGrade = isCompliant
@@ -125,15 +121,35 @@ export async function generateComplianceReport(ctx: ReportContext, options?: Rep
 
   let archStatus: string;
   let archOutcome: string;
-  if (!ctx.contract.architecture?.diagram) {
+  const hasArchConfigured = Boolean(
+    ctx.contract.architecture?.diagram ||
+    ctx.contract.architecture?.layers?.length ||
+    ctx.contract.architecture?.forbid_edges?.length ||
+    ctx.contract.architecture?.rules
+  );
+  if (!hasArchConfigured) {
     archStatus = "⚪ Not Configured";
-    archOutcome = "Architecture diagram not configured for this contract";
+    archOutcome = "Architecture policy not configured for this contract";
   } else if (!ctx.contract.forbid.includes("architecture_drift")) {
     archStatus = "⚪ Not Evaluated";
     archOutcome = "Architecture drift check disabled in contract forbid list";
   } else {
     archStatus = archViolations.length === 0 ? "✅ PASS" : "❌ FAIL";
-    archOutcome = archViolations.length === 0 ? "Zero unauthorized cross-module imports detected against policy diagram" : `${archViolations.length} architectural boundary breach(es)`;
+    archOutcome = archViolations.length === 0
+      ? "Zero unauthorized cross-module imports detected against policy"
+      : `${archViolations.length} architectural boundary breach(es)`;
+  }
+
+  const extraScorecardRows: string[] = [];
+  if (ctx.contract.forbid.includes("api_breaking_changes")) {
+    extraScorecardRows.push(
+      `| **Public API Stability** | ${apiViolations.length === 0 ? "✅ PASS" : "❌ FAIL"} | ${apiViolations.length === 0 ? "Zero breaking API or schema removals detected" : `${apiViolations.length} breaking API change(s)`} |`
+    );
+  }
+  if (ctx.contract.forbid.includes("destructive_migrations")) {
+    extraScorecardRows.push(
+      `| **Database Migration Safety** | ${migrationViolations.length === 0 ? "✅ PASS" : "❌ FAIL"} | ${migrationViolations.length === 0 ? "Zero destructive migration operations detected" : `${migrationViolations.length} migration risk(s)`} |`
+    );
   }
 
   const markdown = `# 🛡️ Intent Contract AI Safety & Compliance Certificate
@@ -166,7 +182,7 @@ export async function generateComplianceReport(ctx: ReportContext, options?: Rep
 | **AST Symbol Scope** | ${symbolStatus} | ${symbolOutcome} |
 | **Test Fidelity (Anti-Weakening)** | ${testStatus} | ${testOutcome} |
 | **Supply-Chain Security** | ${depStatus} | ${depOutcome} |
-| **Architectural Boundaries** | ${archStatus} | ${archOutcome} |
+| **Architectural Boundaries** | ${archStatus} | ${archOutcome} |${extraScorecardRows.length ? `\n${extraScorecardRows.join("\n")}` : ""}
 
 ---
 

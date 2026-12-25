@@ -16,7 +16,7 @@ import { runPolicyTestFile } from "../qa/policyTest";
 import { createWorkingTreeSnapshot } from "../git/snapshot";
 import { diffTrees } from "../git/diff";
 import { detectFindingsForWorkspace } from "../detectors";
-import { readWaiversForContract } from "../state/waivers";
+import { filterActiveFindings, readCodeowners, readWaiversForContract } from "../state/waivers";
 import { readSession } from "../state/session";
 import { generateComplianceReport } from "../state/report";
 import { verifySignedReceiptFile, writeSignedReceipt } from "../state/signedReceipt";
@@ -153,8 +153,12 @@ export async function runCli(argv: string[], workingDirectory = process.cwd()): 
 
       if (options.signKey) {
         const targetMd = outputPath ?? generatedPath;
-        const activeErrs = allFindings.filter((f) => f.severity === "error" && !waivers.has(f.id)).length;
-        const activeWarns = allFindings.filter((f) => f.severity === "warning" && !waivers.has(f.id)).length;
+        const codeowners = summary.contract.exceptions?.require_approver_codeowners
+          ? await readCodeowners(root)
+          : undefined;
+        const active = filterActiveFindings(allFindings, waivers, Date.now(), summary.contract, codeowners);
+        const activeErrs = active.filter((f) => f.severity === "error").length;
+        const activeWarns = active.filter((f) => f.severity === "warning").length;
         const receiptPath = await writeSignedReceipt(targetMd, {
           schemaVersion: 1,
           generatedAt: new Date().toISOString(),

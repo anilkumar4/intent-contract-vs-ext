@@ -9,7 +9,7 @@ export function generatePrContractSummary(
   allFindings: Finding[],
   waivers: Map<string, Waiver>
 ): string {
-  const active = filterActiveFindings(allFindings, waivers);
+  const active = filterActiveFindings(allFindings, waivers, Date.now(), contract);
   const errors = active.filter((f) => f.severity === "error");
   const warnings = active.filter((f) => f.severity === "warning");
   const waivedCount = allFindings.length - active.length;

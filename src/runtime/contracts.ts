@@ -160,7 +160,7 @@ export async function verifyIntentContract(
   const codeowners = contract.exceptions?.require_approver_codeowners ? await readCodeowners(root) : undefined;
   const findings = filterActiveFindings(allFindings, waivers, Date.now(), contract, codeowners);
   try {
-    await writeViolationSummary(root, allFindings, waivers);
+    await writeViolationSummary(root, allFindings, waivers, contract, codeowners);
   } catch {
     // Ignore if directory cannot be written
   }

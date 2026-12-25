@@ -156,7 +156,7 @@ flowchart TD
   - [x] Roll back YAML file on disk to `previousYaml` when baseline sync fails so `.intent/<contract>.yaml` never triggers a self-inflicted policy-integrity error.
 - **Files:** `src/ui/scopeHelpers.ts`, `src/runtime/contracts.ts`.
 - **Verification:**
-  - [ ] Add dedicated unit tests in `test/ui/scopeHelpers.test.ts` covering `min(1)` guard, negation cleanup in `scope.modify`, and rollback on sync failure.
+  - [x] Added dedicated unit tests in `test/ui/scopeHelpers.test.ts` covering `min(1)` guard, `!negation` cleanup in `scope.modify`, `originalBaselineRef` sync, and disk rollback on sync failure.
 
 ### 0.6 Add Strict Webview CSP, Nonces & XSS Fixes
 - **Problem:**
@@ -179,7 +179,7 @@ flowchart TD
   - [x] Update `scripts/build-vsix.mjs` to keep `package-lock.json` root version fields in sync with `package.json`.
   - [x] Remove hardcoded version fallbacks `"0.4.5"` and `"0.3.0"` in `src/extension.ts` (now reads `packageManifest.version`).
   - [x] Update `package.json` `categories` from `["Other"]` to `["Testing", "Linters", "Programming Languages", "Other"]` and add `keywords` + `galleryBanner`.
-  - [ ] Clean stale local `.vsix` / `.zip` artifacts from the workspace root directory when cutting releases (document release dir `out/releases/`).
+  - [x] Cleaned stale local `.vsix` / `.zip` artifacts (`0.4.4`–`0.4.8`, `intent-contract.vsix`, `intent-contractv0.3.0.zip`) from the workspace root directory (automated releases are published via `.github/workflows/release.yml`).
 
 ---
 

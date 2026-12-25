@@ -1,5 +1,5 @@
 import * as vscode from "vscode";
-import type { Finding } from "../detectors/types";
+import type { Contract, Finding } from "../detectors/types";
 import { filterActiveFindings, findWaiverForFinding, type Waiver } from "../state/waivers";
 
 export type FindingsGroupMode = "file" | "severity" | "detector" | "persona";
@@ -47,14 +47,18 @@ export class FindingsTreeProvider implements vscode.TreeDataProvider<TreeNode> {
   readonly onDidChangeTreeData = this.changed.event;
   private findings: Finding[] = [];
   private waivers = new Map<string, Waiver>();
+  private contract: Contract | undefined;
+  private codeowners: Set<string> | undefined;
   private active = false;
   private groupMode: FindingsGroupMode = "file";
   private filterText = "";
 
-  setState(active: boolean, findings: Finding[], waivers: Map<string, Waiver>): void {
+  setState(active: boolean, findings: Finding[], waivers: Map<string, Waiver>, contract?: Contract, codeowners?: Set<string>): void {
     this.active = active;
     this.findings = findings;
     this.waivers = waivers;
+    this.contract = contract;
+    this.codeowners = codeowners;
     this.changed.fire();
   }
 
@@ -128,7 +132,7 @@ export class FindingsTreeProvider implements vscode.TreeDataProvider<TreeNode> {
       )
       : this.findings;
 
-    const activeFindings = filterActiveFindings(filteredAll, this.waivers);
+    const activeFindings = filterActiveFindings(filteredAll, this.waivers, Date.now(), this.contract, this.codeowners);
     const activeIds = new Set(activeFindings.map((finding) => finding.id));
     const waivedFindings = filteredAll.filter((finding) => !activeIds.has(finding.id));
 

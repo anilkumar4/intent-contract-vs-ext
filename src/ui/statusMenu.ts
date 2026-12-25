@@ -18,7 +18,7 @@ export interface StatusMenuContext {
 }
 
 export async function showStatusMenu(ctx: StatusMenuContext): Promise<void> {
-  const activeFindings = filterActiveFindings(ctx.findings, ctx.waivers);
+  const activeFindings = filterActiveFindings(ctx.findings, ctx.waivers, Date.now(), ctx.contract);
   const items: Array<vscode.QuickPickItem & { action: () => Promise<void> | void }> = [];
 
   if (ctx.session && ctx.contract) {

@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.0.1] - 2026-12-25
+
+### Fixed
+- **Cross-Surface Waiver & Exception Policy Parity**:
+  - Updated signed Ed25519 receipt calculation in `src/cli/index.ts` and `chooseCurrentFinding()` in `src/extension.ts` to use `filterActiveFindings(..., contract, codeowners)` instead of raw `waivers.has()`.
+  - Passed `contract` (and cached `codeowners` where applicable) into `filterActiveFindings()` across `src/extension.ts`, `src/state/violations.ts`, `src/state/prSummary.ts`, `src/ui/dashboard.ts`, `src/ui/statusMenu.ts`, `src/ui/treeView.ts`, and `src/ui/actions.ts`.
+  - Updated `src/state/report.ts` to use `filterActiveFindings()` (honoring `legacyId` and exception policy rules), recognize `layered`/`hybrid` architecture policies without a diagram file, and include `Public API Stability` and `Database Migration Safety` rows when enabled.
+  - Updated `syncActiveWorkspaceFolder()` in `src/extension.ts` to refresh Explorer decorations, gutter bars, diagnostics `relatedInformation`, and all 4 sidebar views consistently on repo switch.
+- **Test Coverage & Workspace Hygiene**:
+  - Added dedicated `test/ui/scopeHelpers.test.ts` covering the `scope.modify` `min(1)` guard, symmetric `!negation` cleanup, `originalBaselineRef` sync, and disk rollback on baseline sync failure.
+  - Removed 7 stale local `.vsix`/`.zip` build artifacts from the workspace root.
+
+---
+
 ## [1.0.0] - 2026-12-25
 
 Major milestone delivering Phases 0–5: P0 integrity/security fixes, unified multi-root engine, 3-tier monotonic policy governance, Developer Cockpit, multi-language QA Integrity Suite, and offline-safe enterprise audit receipts.

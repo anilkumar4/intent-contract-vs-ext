@@ -193,7 +193,7 @@ export class MissionControlDashboardPanel {
 
   private buildPayload(ctx: DashboardContext): DashboardStatePayload {
     const isActive = Boolean(ctx.session && ctx.contract);
-    const activeFindings = filterActiveFindings(ctx.findings, ctx.waivers);
+    const activeFindings = filterActiveFindings(ctx.findings, ctx.waivers, Date.now(), ctx.contract);
     const errorCount = activeFindings.filter((f) => f.severity === "error").length;
     const warningCount = activeFindings.filter((f) => f.severity === "warning").length;
 
@@ -248,7 +248,7 @@ export class MissionControlDashboardPanel {
       void vscode.window.showWarningMessage("No active contract session.");
       return;
     }
-    const activeFindings = filterActiveFindings(ctx.findings, ctx.waivers);
+    const activeFindings = filterActiveFindings(ctx.findings, ctx.waivers, Date.now(), ctx.contract);
     if (activeFindings.length === 0) {
       void vscode.window.showInformationMessage("Workspace is 100% compliant! No corrective prompt needed.");
       return;
