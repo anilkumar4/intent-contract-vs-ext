@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.0.2] - 2026-12-25
+
+### Fixed
+- **Layered & Rule-Only Architecture Parity**:
+  - Updated `renderTaskPromptSection()` in `src/config/agentSync.ts` to emit `Architecture policy mode: \`<mode>\`` instead of ``Diagram policy: `undefined` `` when `contract.architecture` has no `diagram` path.
+  - Updated `ArchitectureInspectorPanel.buildPayload()` in `src/ui/architectureInspector.ts` to recognize `forbid_edges` and `rules` without `diagram`/`layers` (matching `src/state/report.ts`).
+  - Added regression test in `test/config/agentSync.test.ts` (bringing the suite to 25 files / 191 tests).
+
+### Changed
+- **Modular Extension Entrypoint**: Split `src/extension.ts` from `1,115` lines down to `109` lines via `src/extension/helpers.ts` (`207`), `src/extension/commands.ts` (`307`), and `src/extension/sessionController.ts` (`570`) with 100% command parity (`32/32` `package.json` commands + internal `intentContract.statusClick`).
+- **Benchmark Hardening & Full-Scale Runs**: Updated `scripts/bench.mjs` for Windows `10,000`-file runs (batched 100-file writes, `64 MB` `maxBuffer`, piped git stderr, guarded cleanup) and recorded `3k`/`10k` synthetic benchmarks (`fast` mode `1960 ms` / `2008 ms`).
+- **Docs & Diagram Sync**: Refreshed `docs/intent-contract-architecture.drawio`, `project_analysis.md`, `README.md`, `docs/intent-contract-architecture.md`, `docs/how-to-investigate-issues.md`, `docs/vibe-coding-guide.md`, `walkthrough/*.md`, and `.github/ISSUE_TEMPLATE/bug_report.yml`.
+
+---
+
 ## [1.0.1] - 2026-12-25
 
 ### Fixed

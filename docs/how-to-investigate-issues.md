@@ -13,7 +13,7 @@ When a user submits an issue via GitHub Issues, VS Code Command Palette (`Intent
 - **Why**: Many reported quirks or transient behaviors in earlier releases (`0.4.x`) have already been resolved in `v1.0.x` releases.
 - **Resolution**:
   - Ask the user to verify via the VS Code Extensions panel or status bar.
-  - If they are on an older version, ask them to upgrade to the latest release (`v1.0.1+`) and check if the issue persists.
+  - If they are on an older version, ask them to upgrade to the latest release (`v1.0.2+`) and check if the issue persists.
 
 ---
 
@@ -76,7 +76,7 @@ When a user submits an issue via GitHub Issues, VS Code Command Palette (`Intent
   # Typecheck TypeScript codebase
   npm run typecheck
 
-  # Run full Vitest suite (25 test files, 190 tests)
+  # Run full Vitest suite (25 test files, 191 tests)
   npm test
 
   # Run specific detector test file

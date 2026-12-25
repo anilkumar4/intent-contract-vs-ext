@@ -11,8 +11,8 @@ body:
     id: version
     attributes:
       label: "Intent Contract Version"
-      description: "Version of Intent Contract installed (e.g. 1.0.1, check Extensions tab or status bar)"
-      placeholder: "1.0.1"
+      description: "Version of Intent Contract installed (e.g. 1.0.2, check Extensions tab or status bar)"
+      placeholder: "1.0.2"
     validations:
       required: true
   - type: dropdown

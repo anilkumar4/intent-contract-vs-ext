@@ -1,4 +1,4 @@
-# Intent Contract — Project Analysis (`v1.0.1`, commit `f5e13ac`)
+# Intent Contract — Project Analysis (`v1.0.2`)
 
 ## Executive Summary
 
@@ -80,7 +80,7 @@ Measured directly on `src/` (`83` TypeScript files, `18,068` lines):
 | **Runtime dependencies** | 3 packages: `picomatch` (`^4.0.2`), `yaml` (`^2.5.1`), `zod` (`^4.6.7`) |
 | **Bundler (`esbuild.mjs`)** | 4 CJS outputs: `dist/extension.js` (`556.87 KB`), `dist/cli.js` (`412.06 KB`), `dist/mcp-server.js` (`381.62 KB`), shared lazy `dist/typescript.js` (`3.4 MB`), plus bundled `media/mermaid.min.js` (`3.18 MB`) |
 | **VSIX Package** | `21` files, **`2.37 MB`** (offline-safe, zero external CDN dependencies) |
-| **Automated Tests** | **25 test files, 190 tests passing** (`vitest run`) |
+| **Automated Tests** | **25 test files, 191 tests passing** (`vitest run`) |
 | **Node.js Requirement** | `>= 22.12` |
 | **JSON Schema & Snippets** | `schemas/intent-contract.schema.json` + `snippets/intent-contract.code-snippets` |
 
