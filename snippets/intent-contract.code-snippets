@@ -1,0 +1,122 @@
+{
+  "Intent Contract: Bugfix (Tight Single-File)": {
+    "prefix": "ic-bugfix",
+    "description": "Tight single-file bugfix contract protecting tests, dependencies, and high-risk files.",
+    "body": [
+      "name: ${1:fix-issue-id}",
+      "intent: ${2:Fix specific bug without touching unrelated code or weakening tests}",
+      "scope:",
+      "  modify:",
+      "    - \"${3:src/path/to/file.ts}\"",
+      "  read_only:",
+      "    - \"${4:test/**}\"",
+      "  modify_symbols:",
+      "    - \"${5:targetFunction}\"",
+      "forbid:",
+      "  - new_dependencies",
+      "  - test_weakening",
+      "  - high_risk_files",
+      "allow_exceptions: false"
+    ]
+  },
+  "Intent Contract: Feature Slice (Code + Tests)": {
+    "prefix": "ic-feature",
+    "description": "Feature contract permitting edits to one feature directory and its tests.",
+    "body": [
+      "name: ${1:feat-name}",
+      "intent: ${2:Implement new feature inside bounded module scope}",
+      "scope:",
+      "  modify:",
+      "    - \"${3:src/feature/**}\"",
+      "    - \"${4:test/feature/**}\"",
+      "  read_only:",
+      "    - \"${5:src/shared/**}\"",
+      "forbid:",
+      "  - new_dependencies",
+      "  - test_weakening",
+      "  - high_risk_files",
+      "allow_exceptions: true"
+    ]
+  },
+  "Intent Contract: Strict Refactor (Freeze Tests)": {
+    "prefix": "ic-refactor",
+    "description": "Refactor implementation files while keeping all tests strictly read-only.",
+    "body": [
+      "name: ${1:refactor-module}",
+      "intent: ${2:Refactor internals while preserving behavior and keeping tests untouched}",
+      "scope:",
+      "  modify:",
+      "    - \"${3:src/module/**}\"",
+      "  read_only:",
+      "    - \"test/**\"",
+      "    - \"**/__tests__/**\"",
+      "forbid:",
+      "  - new_dependencies",
+      "  - test_weakening",
+      "  - high_risk_files",
+      "allow_exceptions: false"
+    ]
+  },
+  "Intent Contract: Architecture Guarded": {
+    "prefix": "ic-arch",
+    "description": "Task contract enforcing Mermaid or Draw.io architecture boundaries.",
+    "body": [
+      "name: ${1:arch-guarded-task}",
+      "intent: ${2:Implement changes while honoring architectural boundaries}",
+      "scope:",
+      "  modify:",
+      "    - \"${3:src/**}\"",
+      "  read_only: []",
+      "architecture:",
+      "  diagram: \"${4:docs/system.mmd}\"",
+      "  node_mappings:",
+      "    ${5:Billing}: [\"${6:src/billing/**}\"]",
+      "    ${7:Shared}: [\"${8:src/shared/**}\"]",
+      "  default_policy: deny_unlisted_edges",
+      "forbid:",
+      "  - architecture_drift",
+      "  - test_weakening",
+      "  - new_dependencies",
+      "  - high_risk_files",
+      "allow_exceptions: true"
+    ]
+  },
+  "Intent Contract: Docs Only": {
+    "prefix": "ic-docs",
+    "description": "Restrict edits strictly to documentation files.",
+    "body": [
+      "name: ${1:docs-update}",
+      "intent: ${2:Update project documentation without modifying source code}",
+      "scope:",
+      "  modify:",
+      "    - \"docs/**\"",
+      "    - \"README.md\"",
+      "  read_only:",
+      "    - \"src/**\"",
+      "    - \"test/**\"",
+      "forbid:",
+      "  - new_dependencies",
+      "  - high_risk_files",
+      "allow_exceptions: false"
+    ]
+  },
+  "Intent Contract: Dependency Upgrade": {
+    "prefix": "ic-deps",
+    "description": "Controlled dependency upgrade contract protecting source and tests from unexpected churn.",
+    "body": [
+      "name: ${1:chore-deps-upgrade}",
+      "intent: ${2:Upgrade approved dependency and matching lockfile only}",
+      "scope:",
+      "  modify:",
+      "    - \"package.json\"",
+      "    - \"package-lock.json\"",
+      "  read_only:",
+      "    - \"src/**\"",
+      "    - \"test/**\"",
+      "forbid:",
+      "  - test_weakening",
+      "  - high_risk_files",
+      "allow_exceptions: true"
+    ]
+  }
+}

@@ -11,3 +11,4 @@ dist/*.map
 !icon.png
 !media/**
 !schemas/**
+!snippets/**

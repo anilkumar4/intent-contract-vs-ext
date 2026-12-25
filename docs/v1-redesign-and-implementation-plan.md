@@ -2,7 +2,7 @@
 
 > **Date:** 2026-12-25  
 > **Baseline Audited:** `v0.4.8` (`Intent-Contract-VS-EXT`)  
-> **Current Progress:** **Phase 0 (`v0.4.9`) & Phase 1 (`v0.5.0`) implemented (uncommitted; 20/20 test files, 158/158 tests green, VSIX 4.24 MB verified with bundled JSON Schema)**  
+> **Current Progress:** **Phase 0 (`v0.4.9` — core fixes) & Phase 1 (`v0.5.0`) complete (20/20 test files, 162/162 tests green; VSIX 2.28 MB down from 4.24 MB with shared `dist/typescript.js`, JSON Schema & YAML snippets)**  
 > **Goal:** Eliminate all P0 correctness, security, and trust loopholes discovered in the `v0.4.8` audit, redesign the core into a unified multi-root hierarchical policy engine, and deliver best-in-class controls for **Application Architects**, **Developers**, and **Testers / QA / SDETs**.
 
 ---
@@ -125,7 +125,7 @@ flowchart TD
   - [x] Route `stopContract()` (`src/extension.ts`) through `stopIntentContract()`.
 - **Files:** `src/extension.ts`, `src/runtime/contracts.ts`, `src/config/agentSync.ts`, `src/detectors/index.ts`.
 - **Verification:**
-  - [x] Unit test in `test/config/agentSync.test.ts` verifies pure generated sync blocks are skipped while tampered blocks or user-instruction edits are still flagged. *(End-to-end Git `start`/`check`/`stop` clean-status test queued with Phase 1 `ContractEngine` tests.)*
+  - [x] Unit test in `test/config/agentSync.test.ts` verifies pure generated sync blocks are skipped while tampered blocks or user-instruction edits are still flagged. Lifecycle integration test in `test/core/phase1.test.ts` verifies `start → syncActiveContractToAgents → check → stop → clear` passes with zero findings and leaves user rules intact without stale task text.
 
 ### 0.4 Fix Waiver Fail-Open Bugs & `report.ts` Mismatches
 - **Problem:**
@@ -193,7 +193,9 @@ flowchart TD
   - [x] Created `src/core/sessionManager.ts` (`SessionManager` with `Map<string, RepoSessionState>` keyed by normalized repo root + typed `onDidChange` listener notifications).
   - [x] Wired `SessionManager` + active-editor multi-root switching (`syncActiveWorkspaceFolder`) in `src/extension.ts`.
   - [x] Fixed `VisualContractBuilderPanel.resolveRoot()` in `src/ui/visualBuilder.ts` to use the active editor's workspace folder instead of hardcoding `workspaceFolders[0]`.
-  - [ ] Full slimming of `src/extension.ts` to `< 250` lines and routing `src/cli/index.ts` / `src/mcp/server.ts` through `ContractEngine` (queued alongside Phase 2 commands).
+  - [x] Routed CLI (`src/cli/index.ts`) and MCP (`src/mcp/server.ts`) through `ContractEngine` for unified `start`/`check`/`revert`/`stop`/`getActive`/`revertOutOfScope` execution.
+  - [x] Extracted Status Bar QuickPick HUD (`src/ui/statusMenu.ts`) and scoped workspace watcher (`src/ui/fileWatcher.ts`) from `src/extension.ts` (currently `844` lines).
+  - [ ] Full slimming of `src/extension.ts` to `< 250` lines (queued alongside Phase 2/3 UI split).
 
 ### 1.2 Eliminate Duplicate / Triple Checks
 - **Problem:** `src/extension.ts:696-725` runs `analyzeArchitectureDrift()` twice per check (once inside `detectFindingsForWorkspace` and once right after), and `exportArchitectureDriftDiagram()` (`741-784`) calls `runCheck()` then snapshots, diffs, and analyzes a third time.
@@ -214,11 +216,12 @@ flowchart TD
 ### 1.4 Optimize Snapshot Performance (Keep Racy-Git Correctness)
 - **Problem:** `src/git/snapshot.ts:68-78` runs `write-tree` + `read-tree` unconditionally on every check, clearing stat-cache metadata on all 3,000+ tracked files and forcing `git add -A` to re-hash every file (`~2.5s` vs `~0.23s` previously).
 - **Tasks:**
-  - [ ] Benchmark baseline on a synthetic 3,000-file and 10,000-file repo (`scripts/bench.mjs`).
+  - [x] Added `scripts/bench.mjs` (`--files <count>`) and ran a 1,000-file synthetic benchmark: `start` (strict baseline) `4958 ms`, `check` (strict) `5116 ms`, `check` (fast) `2177 ms` (**2.35× faster**), `stop` `855 ms`.
+  - [ ] Run full-scale synthetic 3,000-file and 10,000-file benchmarks with `node scripts/bench.mjs --files 3000|10000`.
   - [x] Added `SnapshotMode = "strict" | "fast"` (default `"strict"` for CLI/MCP/hooks/manual checks; `"fast"` used by VS Code auto-check watch loop and selectable via `INTENT_CONTRACT_SNAPSHOT_MODE=fast`). `"fast"` preserves the copied stat cache with `fs.utimes` aligned to the real index timestamp.
-  - [ ] Optional binary `DIRC` v2/v3 selective racy-entry invalidation (follow-up optimization if `"fast"` needs extra protection).
+  - [x] Implemented binary `DIRC` v2/v3 selective racy-entry invalidation (`src/git/indexReader.ts` wired into `"fast"` mode in `src/git/snapshot.ts`; invalidates only entries with `mtimeMs === 0` or `mtimeMs >= indexMtimeMs - 2000` via `git update-index -z --index-info`, falling back to full reset if all entries are racy, and safely returning `undefined` for v4/SHA-256/invalid headers). Covered by unit & same-second same-length edit tests in `test/core/phase1.test.ts`.
   - [x] Verified the racy-git integration test in `test/git/snapshot.integration.test.ts` remains 100% green.
-  - [ ] Scope `vscode.workspace.createFileSystemWatcher("**/*")` to exclude `node_modules`/`.git`/`dist`/`out` at the OS watcher level (honoring `files.watcherExclude`).
+  - [x] Scoped recursive OS-level workspace watcher (`src/ui/fileWatcher.ts`: `createScopedWorkspaceWatcher`, `isExcludedTopLevel`) to skip `.git`, `node_modules`, `dist`, `out`, `build`, `coverage`, `.vscode-test`, and `files.watcherExclude`, dynamically watching newly created top-level directories.
 
 ### 1.5 Stable Finding IDs (So Waivers Survive Whitespace/Line Shifts)
 - **Problem:** `src/detectors/finding.ts:15-18` hashes `[detector, normalizedFile, rule, evidence]`. A trivial whitespace change or neighboring line edit changes `evidence`, mutating `id` and silently breaking active waivers.
@@ -229,9 +232,9 @@ flowchart TD
 
 ### 1.6 Bundle Optimization & JSON Schema for `.intent/*.yaml`
 - **Tasks:**
-  - [ ] Split/lazy-load `typescript` compiler chunk from `esbuild.mjs` (deferred — keeping rock-solid CJS bundles for now; VSIX currently `4.24 MB`).
+  - [x] Externalized `typescript` into a shared lazy-loaded chunk (`sharedTypescriptPlugin` in `esbuild.mjs` → `dist/typescript.js` `3.4 MB` built once; `dist/extension.js` `419.0 KB` down from `3.82 MB`, `dist/cli.js` `307.9 KB` down from `3.71 MB`, `dist/mcp-server.js` `303.7 KB` down from `3.70 MB`; VSIX `2.28 MB` down from `4.24 MB`).
   - [x] Created `schemas/intent-contract.schema.json` (Draft-07), whitelisted `!schemas/**` in `.vscodeignore`, registered under `contributes.jsonValidation` for `.intent/*.yaml` and `.intent/*.yml` in `package.json`, and validated parity in `test/core/phase1.test.ts`.
-  - [ ] Add YAML snippets (`.intent/` templates for Bugfix, Feature, Refactor, Architecture, QA Gate).
+  - [x] Added YAML snippet templates (`snippets/intent-contract.code-snippets`: `ic-bugfix`, `ic-feature`, `ic-refactor`, `ic-arch`, `ic-docs`, `ic-deps`), registered under `contributes.snippets` for `yaml` in `package.json`, whitelisted `!snippets/**` in `.vscodeignore`, un-ignored in `.gitignore`, and validated in `test/core/phase1.test.ts`.
 
 ---
 

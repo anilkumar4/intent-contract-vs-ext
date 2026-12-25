@@ -264,6 +264,12 @@
         }
       ]
     },
+    "snippets": [
+      {
+        "language": "yaml",
+        "path": "./snippets/intent-contract.code-snippets"
+      }
+    ],
     "jsonValidation": [
       {
         "fileMatch": ".intent/*.yaml",

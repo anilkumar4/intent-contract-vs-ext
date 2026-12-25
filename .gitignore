@@ -9,6 +9,8 @@ dist-test/
 .*intent-contract*
 !schemas/
 !schemas/intent-contract.schema.json
+!snippets/
+!snippets/intent-contract.code-snippets
 .intent/.state.json
 .intent/.violations.md
 .intent/waivers.json

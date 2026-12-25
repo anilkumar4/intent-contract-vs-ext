@@ -27,6 +27,8 @@ import { ArchitectureInspectorPanel } from "./ui/architectureInspector";
 import { addSymbolToScope, addFileToScope, markFileReadOnly } from "./ui/scopeHelpers";
 import { IntentContractCodeLensProvider } from "./ui/codeLens";
 import { IntentContractCodeActionProvider } from "./ui/quickFix";
+import { createScopedWorkspaceWatcher } from "./ui/fileWatcher";
+import { showStatusMenu } from "./ui/statusMenu";
 import { generateComplianceReport } from "./state/report";
 import { syncActiveContractToAgents, clearActiveContractFromAgents } from "./config/agentSync";
 import { configureAgentIntegrations, type AgentIntegration } from "./config/agentConfig";
@@ -258,111 +260,26 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       const url = `https://github.com/anilkumar4/intent-contract-vs-ext/issues/new?title=${title}&body=${body}`;
       await vscode.env.openExternal(vscode.Uri.parse(url));
     }),
-    vscode.commands.registerCommand("intentContract.statusClick", async () => {
-      const activeFindings = findings.filter((f) => !waivers.has(f.id));
-      const items: Array<vscode.QuickPickItem & { action: () => Promise<void> | void }> = [];
-
-      if (session && contract) {
-        items.push({
-          label: `$(shield) Intent: ${contract.name}`,
-          description: activeFindings.length === 0 ? "✅ 100% Compliant (0 findings)" : `⚠️ ${activeFindings.length} active finding(s)`,
-          detail: `Intent: "${contract.intent}"`,
-          action: () => { void vscode.commands.executeCommand("intentContract.openDashboard"); }
-        });
-        items.push({
-          label: "$(dashboard) Open Mission Control Dashboard",
-          description: "Live scorecards, metrics, and corrective prompt generator",
-          action: () => { void vscode.commands.executeCommand("intentContract.openDashboard"); }
-        });
-        if (contract.architecture) {
-          items.push({
-            label: "$(graph) View Architecture Drift Inspector",
-            description: "Interactive visual diagram overlay with green/red boundary edges",
-            action: () => { void vscode.commands.executeCommand("intentContract.visualizeArchitecture"); }
+    vscode.commands.registerCommand("intentContract.statusClick", () => showStatusMenu({
+      session,
+      contract,
+      findings,
+      waivers,
+      onStart: () => startContract(),
+      onStop: () => stopContract(),
+      onRecheck: () => runCheck("strict"),
+      onCopyViolations: () => copyFindingsForAgent(actionContext),
+      onOpenVisualBuilder: () => {
+        if (extensionContext) {
+          void VisualContractBuilderPanel.createOrShow(extensionContext.extensionUri, async (name) => {
+            await startContractByName(name);
           });
         }
-        items.push({
-          label: "$(copy) Copy Corrective Prompt for AI Agent",
-          description: "Format active findings for Cursor, Claude Code, Copilot, or Antigravity",
-          action: () => { void copyFindingsForAgent(actionContext); }
-        });
-        items.push({
-          label: "$(report) Export Session Compliance Report",
-          description: "Generate verified AI safety report in .intent/reports/",
-          action: () => { void vscode.commands.executeCommand("intentContract.exportReport"); }
-        });
-        items.push({
-          label: "$(refresh) Re-check Workspace Now",
-          description: "Manually trigger contract verification against baseline snapshot",
-          action: () => { void runCheck(); }
-        });
-        items.push({
-          label: "$(stop-circle) Stop Contract Session",
-          description: "End active session and clear baseline snapshot",
-          action: () => { void stopContract(); }
-        });
-      } else {
-        items.push({
-          label: "$(play) Start Contract Session...",
-          description: "Choose and lock a contract from .intent/",
-          action: () => { void startContract(); }
-        });
-        items.push({
-          label: "$(symbol-event) Visual Contract Builder",
-          description: "Create a task contract interactively without YAML",
-          action: () => {
-            if (extensionContext) {
-              void VisualContractBuilderPanel.createOrShow(extensionContext.extensionUri, async (name) => {
-                await startContractByName(name);
-              });
-            }
-          }
-        });
-        items.push({
-          label: "$(rocket) Getting Started Walkthrough",
-          description: "Interactive 5-step onboarding guide",
-          action: () => { void vscode.commands.executeCommand("intentContract.openWalkthrough"); }
-        });
-        items.push({
-          label: "$(book) Open Vibe Coding Guide",
-          description: "Best practices and prompt rules for autonomous agents",
-          action: () => {
-            if (extensionContext) void openVibeCodingGuide(extensionContext);
-          }
-        });
-      }
-
-      items.push({
-        label: "$(layout-sidebar-left) Focus Intent Contract Sidebar",
-        description: "Open the dedicated sidebar tree view",
-        action: async () => {
-          try {
-            await vscode.commands.executeCommand("intentContractFindings.focus");
-          } catch {
-            await vscode.commands.executeCommand("workbench.view.extension.intent-contract-sidebar");
-          }
-        }
-      });
-
-      items.push({
-        label: "$(comment-discussion) Report an Issue / Submit Feedback...",
-        description: "Open GitHub issue tracker with diagnostic environment details pre-filled",
-        action: () => {
-          void vscode.commands.executeCommand("intentContract.reportIssue");
-        }
-      });
-
-      const selected = await vscode.window.showQuickPick(items, {
-        placeHolder: session ? `Intent Contract: ${contract?.name} (${activeFindings.length} findings)` : "Intent Contract (Inactive)"
-      });
-
-      if (selected) {
-        await selected.action();
-      }
-    })
+      },
+      onOpenGuide: () => extensionContext ? openVibeCodingGuide(extensionContext) : Promise.resolve()
+    }))
   );
 
-  const watcher = vscode.workspace.createFileSystemWatcher("**/*");
   const scheduleCheck = (): void => {
     const config = vscode.workspace.getConfiguration("intentContract");
     if (config.get<boolean>("autoCheck", true) === false) return;
@@ -373,11 +290,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       void runCheck("fast");
     }, debounceMs);
   };
+  const scopedWatcher = createScopedWorkspaceWatcher({
+    isIgnored,
+    onEvent: scheduleCheck
+  });
   context.subscriptions.push(
-    watcher,
-    watcher.onDidCreate((uri) => { if (!isIgnored(uri)) scheduleCheck(); }),
-    watcher.onDidChange((uri) => { if (!isIgnored(uri)) scheduleCheck(); }),
-    watcher.onDidDelete((uri) => { if (!isIgnored(uri)) scheduleCheck(); }),
+    scopedWatcher,
     vscode.workspace.onDidSaveTextDocument((document) => {
       if (!isIgnored(document.uri)) scheduleCheck();
     }),

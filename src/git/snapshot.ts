@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { gitStdin, gitText, optionalHeadSha } from "./cli";
+import { findRacyIndexEntries, parseGitIndex } from "./indexReader";
 import { toRepoPath } from "../util/paths";
 import { highRiskRule } from "../detectors/highRisk";
 import { matchesPatterns } from "../detectors/scope";
@@ -80,9 +81,26 @@ export async function createWorkingTreeSnapshot(
     }
     if (indexCopied) {
       if (mode === "fast" && indexStat) {
-        // Fast mode preserves the copied stat cache for editor auto-check responsiveness
-        // while keeping the copied index's mtime aligned with the real index for racy checks.
+        // Fast mode preserves the copied stat cache for editor auto-check responsiveness,
+        // aligns the copied index mtime with the real index, and selectively clears only
+        // racy entries (mtime within 2s of the index mtime) using DIRC v2/v3 parsing.
         await fs.utimes(temporaryIndexPath, indexStat.atime, indexStat.mtime).catch(() => {});
+        try {
+          const indexBuffer = await fs.readFile(temporaryIndexPath);
+          const parsedIndex = parseGitIndex(indexBuffer);
+          if (parsedIndex) {
+            const racy = findRacyIndexEntries(parsedIndex, Number(indexStat.mtimeMs));
+            if (racy.length > 0 && racy.length < parsedIndex.entries.length) {
+              const payload = racy.map((entry) => `${entry.mode} ${entry.objectId}\t${entry.path}\0`).join("");
+              await gitStdin(root, ["update-index", "-z", "--index-info"], payload, env);
+            } else if (racy.length > 0 && racy.length === parsedIndex.entries.length) {
+              const indexTree = (await retryGitText(root, ["write-tree"], env)).trim();
+              await retryGitText(root, ["read-tree", indexTree], env);
+            }
+          }
+        } catch {
+          // Keep aligned-mtime copied index if selective invalidation fails
+        }
       } else {
         // Strict mode clears inherited stat-cache metadata (mtime/size) so same-timestamp,
         // same-length edits are never skipped by Git's racy-git check.

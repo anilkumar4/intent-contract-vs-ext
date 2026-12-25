@@ -1,13 +1,10 @@
 import readline from "node:readline";
 import packageManifest from "../../package.json";
 import { findRepositoryRoot } from "../git/cli";
-import {
-  getActiveContract,
-  revertOutOfScopeFilesDetailed,
-  startIntentContract,
-  verifyIntentContract
-} from "../runtime/contracts";
+import { ContractEngine } from "../core/engine";
 import { readSession } from "../state/session";
+
+const engine = new ContractEngine();
 
 const MCP_PROTOCOL_VERSION = "2024-11-05";
 const SUPPORTED_PROTOCOL_VERSIONS = ["2024-11-05"];
@@ -95,7 +92,7 @@ async function callTool(root: string, params: Record<string, unknown>): Promise<
   if (typeof name !== "string") throw new Error("tools/call requires a tool name.");
 
   if (name === "get_active_contract") {
-    const active = await getActiveContract(root);
+    const active = await engine.getActive(root);
     return toolResult({
       path: active.path,
       yaml: active.yaml,
@@ -109,7 +106,7 @@ async function callTool(root: string, params: Record<string, unknown>): Promise<
     });
   }
   if (name === "verify_intent_contract") {
-    const verification = await verifyIntentContract(root);
+    const verification = await engine.check(root);
     return toolResult({
       passed: verification.passed,
       errorCount: verification.errorCount,
@@ -126,7 +123,7 @@ async function callTool(root: string, params: Record<string, unknown>): Promise<
       }
       files = args.files as string[];
     }
-    const result = await revertOutOfScopeFilesDetailed(root, files);
+    const result = await engine.revertOutOfScope(root, files);
     return toolResult({
       reverted: result.reverted,
       count: result.reverted.length,
@@ -139,11 +136,11 @@ async function callTool(root: string, params: Record<string, unknown>): Promise<
     if (session) {
       throw new Error("An Intent Contract session is already active. Agents cannot re-start contracts or re-baseline away active violations.");
     }
-    const active = await startIntentContract(root, args.name.trim());
+    const active = await engine.startSession(root, args.name.trim());
     return toolResult({ started: true, name: active.contract.name, path: active.path, startedAt: active.session.startedAt });
   }
   if (name === "get_remediation_instructions") {
-    const verification = await verifyIntentContract(root);
+    const verification = await engine.check(root);
     return toolResult({
       passed: verification.passed,
       violationsCount: verification.findings.length,
@@ -152,7 +149,7 @@ async function callTool(root: string, params: Record<string, unknown>): Promise<
     });
   }
   if (name === "self_heal_contract") {
-    const verificationBefore = await verifyIntentContract(root);
+    const verificationBefore = await engine.check(root);
     if (verificationBefore.passed && verificationBefore.findings.length === 0) {
       return toolResult({
         healed: true,
@@ -163,8 +160,8 @@ async function callTool(root: string, params: Record<string, unknown>): Promise<
         findings: []
       });
     }
-    const revertResult = await revertOutOfScopeFilesDetailed(root);
-    const verificationAfter = await verifyIntentContract(root);
+    const revertResult = await engine.revertOutOfScope(root);
+    const verificationAfter = await engine.check(root);
     const revertedCount = revertResult.reverted.length;
     const skippedCount = revertResult.skippedNonScopeFiles.length;
     let message: string;

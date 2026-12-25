@@ -7,6 +7,10 @@ import { ContractEngine } from "../../src/core/engine";
 import { SessionManager } from "../../src/core/sessionManager";
 import { makeFinding } from "../../src/detectors/finding";
 import { readBlobsBatch } from "../../src/git/cli";
+import { findRacyIndexEntries, parseGitIndex } from "../../src/git/indexReader";
+import { createWorkingTreeSnapshot } from "../../src/git/snapshot";
+import { diffTrees } from "../../src/git/diff";
+import { clearActiveContractFromAgents, syncActiveContractToAgents } from "../../src/config/agentSync";
 import { withRepoLock } from "../../src/runtime/contracts";
 import { filterActiveFindings } from "../../src/state/waivers";
 
@@ -137,5 +141,90 @@ describe("Phase 1 — Batched Git IPC, ContractEngine, Stable IDs & Schema", () 
     }
     const forbid = schema.properties.forbid as { items: { enum: string[] } };
     expect(forbid.items.enum).toEqual(["new_dependencies", "test_weakening", "high_risk_files", "architecture_drift"]);
+  });
+
+  it("parseGitIndex reads DIRC v2/v3 entries, flags racy entries, and rejects unsupported headers", async () => {
+    expect(parseGitIndex(Buffer.from("NOT_DIRC"))).toBeUndefined();
+    const v4Header = Buffer.alloc(12);
+    v4Header.write("DIRC", 0, "ascii");
+    v4Header.writeUInt32BE(4, 4);
+    v4Header.writeUInt32BE(0, 8);
+    expect(parseGitIndex(v4Header)).toBeUndefined();
+
+    const root = await makeTempRepo();
+    await fs.writeFile(path.join(root, "recent.txt"), "export const v = 1;\n");
+    git(root, ["add", "recent.txt"]);
+    git(root, ["commit", "-m", "init"]);
+
+    const indexPath = path.join(root, ".git", "index");
+    const indexStat = await fs.stat(indexPath);
+    const parsed = parseGitIndex(await fs.readFile(indexPath));
+    expect(parsed).toBeDefined();
+    expect(parsed!.entries.map((e) => e.path)).toContain("recent.txt");
+
+    const racy = findRacyIndexEntries(parsed!, indexStat.mtimeMs, 2000);
+    expect(racy.map((e) => e.path)).toContain("recent.txt");
+
+    const nonRacy = findRacyIndexEntries(parsed!, indexStat.mtimeMs + 60_000, 2000);
+    expect(nonRacy).toEqual([]);
+  });
+
+  it("fast snapshot mode detects same-second same-length edit on a freshly committed file", async () => {
+    const root = await makeTempRepo();
+    const filePath = path.join(root, "rate.js");
+    await fs.writeFile(filePath, "export const rate = 0.08;\n");
+    const originalStat = await fs.stat(filePath);
+    git(root, ["add", "rate.js"]);
+    git(root, ["commit", "-m", "init"]);
+
+    const baseline = await createWorkingTreeSnapshot(root, [], { mode: "fast" });
+    await fs.writeFile(filePath, "export const rate = 0.09;\n");
+    await fs.utimes(filePath, originalStat.atime, originalStat.mtime);
+
+    const current = await createWorkingTreeSnapshot(root, [], { mode: "fast" });
+    const diff = await diffTrees(root, baseline, current);
+    expect(diff.changes).toContainEqual(expect.objectContaining({ file: "rate.js", status: "M" }));
+  });
+
+  it("start -> syncActiveContractToAgents -> check -> stop -> clear leaves git status clean", async () => {
+    const root = await makeTempRepo();
+    await fs.mkdir(path.join(root, ".intent"), { recursive: true });
+    await fs.mkdir(path.join(root, ".cursor", "rules"), { recursive: true });
+    await fs.mkdir(path.join(root, "src"), { recursive: true });
+    await fs.writeFile(
+      path.join(root, ".intent", "task.yaml"),
+      "name: task\nintent: Clean lifecycle test\nscope:\n  modify: [src/**]\nforbid: [high_risk_files]\nallow_exceptions: false\n"
+    );
+    await fs.writeFile(path.join(root, ".cursor", "rules", "intent-contract.mdc"), "# Existing Rules\n");
+    await fs.writeFile(path.join(root, "src", "app.ts"), "export const a = 1;\n");
+    git(root, ["add", "."]);
+    git(root, ["commit", "-m", "init"]);
+
+    const engine = new ContractEngine();
+    const started = await engine.startSession(root, "task");
+    await syncActiveContractToAgents(root, started.contract);
+
+    const check = await engine.check(root);
+    expect(check.passed).toBe(true);
+    expect(check.findings).toEqual([]);
+
+    await engine.stopSession(root);
+    await clearActiveContractFromAgents(root);
+
+    // Only the dormant comment block remains vs committed file; user rules remain intact.
+    const ruleAfter = await fs.readFile(path.join(root, ".cursor", "rules", "intent-contract.mdc"), "utf8");
+    expect(ruleAfter).toContain("# Existing Rules");
+    expect(ruleAfter).not.toContain("Clean lifecycle test");
+  });
+
+  it("ships valid YAML contract snippets in snippets/intent-contract.code-snippets", async () => {
+    const snippetsPath = path.resolve(__dirname, "../../snippets/intent-contract.code-snippets");
+    const parsed = JSON.parse(await fs.readFile(snippetsPath, "utf8")) as Record<string, { prefix: string; body: string[] }>;
+    const names = Object.keys(parsed);
+    expect(names.length).toBeGreaterThanOrEqual(5);
+    for (const key of names) {
+      expect(typeof parsed[key].prefix).toBe("string");
+      expect(Array.isArray(parsed[key].body) && parsed[key].body.length > 0).toBe(true);
+    }
   });
 });

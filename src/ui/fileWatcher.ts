@@ -1,0 +1,131 @@
+import * as vscode from "vscode";
+import path from "node:path";
+import fs from "node:fs/promises";
+import picomatch from "picomatch";
+
+const DEFAULT_EXCLUDED_DIRS = new Set([
+  ".git",
+  "node_modules",
+  "dist",
+  "out",
+  "build",
+  "coverage",
+  ".vscode-test"
+]);
+
+export interface ScopedWatcherOptions {
+  isIgnored: (uri: vscode.Uri) => boolean;
+  onEvent: () => void;
+}
+
+/**
+ * Creates OS-level scoped file watchers per workspace folder that skip heavy
+ * ignored directories (.git, node_modules, dist, out, build, coverage, .vscode-test)
+ * and directories matched by `files.watcherExclude`, while dynamically watching
+ * newly created top-level directories.
+ */
+export function createScopedWorkspaceWatcher(options: ScopedWatcherOptions): vscode.Disposable {
+  const disposables: vscode.Disposable[] = [];
+  const dirWatchers = new Map<string, vscode.Disposable>();
+  const folderWatchers = new Map<string, vscode.Disposable[]>();
+
+  const attachDirWatcher = (folder: vscode.WorkspaceFolder, entryName: string): void => {
+    const key = `${folder.uri.fsPath}::${entryName}`;
+    if (dirWatchers.has(key) || isExcludedTopLevel(folder, entryName)) return;
+    const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(folder, `${entryName}/**/*`));
+    const fire = (uri: vscode.Uri): void => {
+      if (!options.isIgnored(uri)) options.onEvent();
+    };
+    const composite = vscode.Disposable.from(
+      watcher,
+      watcher.onDidCreate(fire),
+      watcher.onDidChange(fire),
+      watcher.onDidDelete(fire)
+    );
+    dirWatchers.set(key, composite);
+  };
+
+  const attachFolder = (folder: vscode.WorkspaceFolder): void => {
+    if (folderWatchers.has(folder.uri.fsPath)) return;
+    const rootWatcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(folder, "*"));
+    const onRootCreate = (uri: vscode.Uri): void => {
+      const name = path.basename(uri.fsPath);
+      void fs.stat(uri.fsPath).then((stat) => {
+        if (stat.isDirectory()) {
+          attachDirWatcher(folder, name);
+        }
+      }).catch(() => {});
+      if (!options.isIgnored(uri)) options.onEvent();
+    };
+    const onRootChangeOrDelete = (uri: vscode.Uri): void => {
+      if (!options.isIgnored(uri)) options.onEvent();
+    };
+    const localDisposables = [
+      rootWatcher,
+      rootWatcher.onDidCreate(onRootCreate),
+      rootWatcher.onDidChange(onRootChangeOrDelete),
+      rootWatcher.onDidDelete(onRootChangeOrDelete)
+    ];
+    folderWatchers.set(folder.uri.fsPath, localDisposables);
+
+    void fs.readdir(folder.uri.fsPath, { withFileTypes: true }).then((entries) => {
+      for (const entry of entries) {
+        if (entry.isDirectory()) {
+          attachDirWatcher(folder, entry.name);
+        }
+      }
+    }).catch(() => {});
+  };
+
+  const detachFolder = (folderPath: string): void => {
+    const locals = folderWatchers.get(folderPath);
+    if (locals) {
+      for (const d of locals) d.dispose();
+      folderWatchers.delete(folderPath);
+    }
+    const prefix = `${folderPath}::`;
+    for (const [key, disposable] of dirWatchers) {
+      if (key.startsWith(prefix)) {
+        disposable.dispose();
+        dirWatchers.delete(key);
+      }
+    }
+  };
+
+  for (const folder of vscode.workspace.workspaceFolders ?? []) {
+    attachFolder(folder);
+  }
+
+  disposables.push(
+    vscode.workspace.onDidChangeWorkspaceFolders((event) => {
+      for (const removed of event.removed) detachFolder(removed.uri.fsPath);
+      for (const added of event.added) attachFolder(added);
+    })
+  );
+
+  return {
+    dispose(): void {
+      for (const d of disposables) d.dispose();
+      for (const folderPath of [...folderWatchers.keys()]) detachFolder(folderPath);
+    }
+  };
+}
+
+export function isExcludedTopLevel(folder: vscode.WorkspaceFolder, name: string): boolean {
+  if (DEFAULT_EXCLUDED_DIRS.has(name)) return true;
+  const watcherExclude = vscode.workspace
+    .getConfiguration("files", folder.uri)
+    .get<Record<string, boolean>>("watcherExclude", {});
+  for (const [pattern, enabled] of Object.entries(watcherExclude)) {
+    if (!enabled) continue;
+    const normalized = pattern.replace(/\\/g, "/");
+    if (
+      picomatch.isMatch(name, normalized, { dot: true }) ||
+      picomatch.isMatch(`${name}/`, normalized, { dot: true }) ||
+      picomatch.isMatch(`${name}/file`, normalized, { dot: true })
+    ) {
+      return true;
+    }
+  }
+  return false;
+}

@@ -2,15 +2,12 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { findRepositoryRoot } from "../git/cli";
+import { ContractEngine } from "../core/engine";
 import {
   ensurePolicyBaselineRef,
   getActiveContract,
   normalizeContractPath,
-  policyTreeHash,
-  revertIntentFile,
-  startIntentContract,
-  stopIntentContract,
-  verifyIntentContract
+  policyTreeHash
 } from "../runtime/contracts";
 import { createWorkingTreeSnapshot } from "../git/snapshot";
 import { diffTrees } from "../git/diff";
@@ -32,6 +29,7 @@ interface CheckOptions {
 }
 
 export async function runCli(argv: string[], workingDirectory = process.cwd()): Promise<number> {
+  const engine = new ContractEngine();
   const workspaceIndex = argv.indexOf("--workspace");
   const workspace = workspaceIndex >= 0 && argv[workspaceIndex + 1] ? path.resolve(workingDirectory, argv[workspaceIndex + 1]) : workingDirectory;
   const filtered = [...argv];
@@ -52,13 +50,13 @@ export async function runCli(argv: string[], workingDirectory = process.cwd()): 
       const force = filtered.includes("--force") || filtered.includes("-f");
       const name = filtered.find((arg, idx) => idx > 0 && !arg.startsWith("-"));
       if (!name) throw new Error("Usage: intent-contract start <contract-name> [--force]");
-      const started = await startIntentContract(root, name, { force });
+      const started = await engine.startSession(root, name, { force });
       process.stdout.write("Started contract \"" + started.contract.name + "\" from " + started.path + ".\n");
       return 0;
     }
     if (command === "check") {
       const options = parseCheckOptions(filtered.slice(1));
-      const result = await verifyIntentContract(root, options);
+      const result = await engine.check(root, options);
       writeCheckResult(result.findings, result.errorCount, result.warningCount, result.passed, options.format);
 
       if (process.env.GITHUB_STEP_SUMMARY) {
@@ -126,12 +124,12 @@ export async function runCli(argv: string[], workingDirectory = process.cwd()): 
       const file = filtered[1];
       if (!file) throw new Error("Usage: intent-contract revert <file>");
       const repoPath = normalizeContractPath(file, root);
-      await revertIntentFile(root, repoPath);
+      await engine.revertFile(root, repoPath);
       process.stdout.write("Restored " + repoPath + " to the active Intent Contract baseline.\n");
       return 0;
     }
     if (command === "stop") {
-      await stopIntentContract(root);
+      await engine.stopSession(root);
       process.stdout.write("Stopped the active Intent Contract.\n");
       return 0;
     }
