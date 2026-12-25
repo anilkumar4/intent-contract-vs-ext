@@ -1,3 +1,4 @@
+import packageManifest from "../../package.json";
 import type { Finding } from "../detectors/types";
 
 export interface SarifLog {
@@ -32,7 +33,7 @@ export interface SarifLog {
   }>;
 }
 
-export function formatFindingsAsSarif(findings: Finding[], toolVersion = "0.4.8"): SarifLog {
+export function formatFindingsAsSarif(findings: Finding[], toolVersion = packageManifest.version): SarifLog {
   const rulesMap = new Map<string, SarifLog["runs"][number]["tool"]["driver"]["rules"][number]>();
   const results: SarifLog["runs"][number]["results"] = [];
 

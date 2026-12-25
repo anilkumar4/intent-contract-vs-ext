@@ -7,6 +7,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.0.0] - 2026-12-25
+
+Major milestone delivering Phases 0–5: P0 integrity/security fixes, unified multi-root engine, 3-tier monotonic policy governance, Developer Cockpit, multi-language QA Integrity Suite, and offline-safe enterprise audit receipts.
+
+### Added
+- **3-Tier Monotonic Policy Engine (Phase 2)**:
+  - Support for `schema_version: 2`, `tier: policy | qa | task`, layered/hybrid architecture rules (`forbid_edges` with BFS transitive checks, Tarjan SCC `no_cycles`, `public_api_only`, `max_fan_out`), `dependencies` policies (allowlist, banned packages, protected scripts, offline license checks), named `high_risk.packs`, `scope.read_only_symbols`, and granular `exceptions`.
+  - Monotonic merger (`src/contract/merger.ts`) rejecting downstream weakening attempts; full backwards compatibility with `v1` contracts.
+  - Full-repo `intent-contract audit` with `.intent/arch-debt.json` brownfield debt ratchet, stale diagram edge detection, and Mermaid `subgraph` / C4 boundary parsing.
+  - Deterministic reverse architecture diagram generator (`intent-contract arch init` & `intentContract.archInit`) emitting Mermaid/Draw.io with inline `[glob/**]` tags across JS/TS, Python, Go, Java, Kotlin, C#, and Rust.
+  - Public API contract guard (`src/detectors/apiContract.ts`), destructive migration guard (`src/detectors/migrations.ts`), monorepo workspace detection (`src/detectors/monorepo.ts`), PR waiver YAML files (`.intent/waivers/*.yaml`), and SARIF 2.1.0 CLI output (`--format sarif`).
+- **Developer Cockpit & Native VS Code Experience (Phase 3)**:
+  - 4-view sidebar (`Active Session & Scope`, `Findings` with file/severity/detector/persona grouping & filtering, `Waivers & Debt` with revoke/extend `+24h`, and `Architecture & QA Pulse`).
+  - Explorer `FileDecorationProvider` badges (`RO`, `RO!`, `MOD`, `OUT`, `HR`), inline gutter error/warning/modified-hunk bars (`src/ui/gutterDecorations.ts`), hover actions (`src/ui/hoverProvider.ts`), diagnostic `relatedInformation` links, surgical `Revert Hunk`, and AST-level `Restore Symbol` (`src/ast/tsSymbols.ts`).
+  - Git baseline checkpoints (`src/git/checkpoints.ts`), SCM pre-commit check button, PR contract summary generator, and `intent-contract check-path <file>` CLI.
+  - Incremental `postMessage` **Architecture Inspector v2** (Detail Drawer, DSM, Cycles, Stale Edges, Debt Burn-Down, light/dark theme switching), **Mission Control v2** (trend sparkline SVG, clickable jump rows, QA Integrity Panel), and **Visual Builder v2** (Preset Template Gallery, Auto-Scope Suggestions, Impact Preview, inline validation).
+  - Runtime feature-detected `@intent` Chat Participant & VS Code LM tools (`src/ui/chatIntegration.ts`), plus Codex CLI, OpenCode, and idempotent Claude Code `PreToolUse` advisory hook targets.
+- **Multi-Language QA Integrity Suite & AST Upgrade (Phase 4)**:
+  - Pluggable AST adapter layer (`src/ast/adapter.ts`), TypeScript Compiler API adapter (`src/ast/tsAdapter.ts`), zero-dependency `MultiLangStructuralAdapter` (`src/ast/multiLangAdapter.ts`), and lazy local `TreeSitterWasmAdapter` (`src/ast/treeSitterAdapter.ts`, configured via `intentContract.treeSitterWasmDir`).
+  - Full Python, Go, Java, Kotlin, C#, and Rust test-weakening parity (including `.cs` and inline Rust `#[test]`/`#[ignore]`/`assert_eq!` detection and 4-arg Go `assert.InDelta`).
+  - Anti-"Faking Green" v2 detector (`src/detectors/testIntegrityV2.ts`), test impact analysis (`require_tests_for_changes`), multi-format report delta gate (`intent-contract verify-tests` for LCOV, Cobertura, JUnit, Vitest/Jest JSON), requirement traceability, and policy self-testing (`intent-contract test-policy`).
+- **Enterprise Audit & Release Pipeline (Phase 5)**:
+  - Built-in Ed25519 signed audit receipts (`intent-contract report --sign-key` / `--verify`) and opt-in JSONL drift history store (`.intent/history.jsonl`, `intent-contract history`).
+  - Tag-triggered GitHub Release workflow (`.github/workflows/release.yml`) publishing offline-safe `.vsix` + `.sha256` checksums, plus `docs/remote-ssh-troubleshooting.md` and refreshed README/architecture docs.
+
+### Changed & Fixed
+- **Safe Remediation (Phase 0)**: Scoped `revertOutOfScopeFiles` / `self_heal_contract` strictly to scope violations (preserving in-scope files with non-scope findings and active waivers), with modal preview before reverting.
+- **Policy Parity, Waivers & Webview Security (Phase 0)**: Unified `startContract`/`stopContract` through `startIntentContract`/`stopIntentContract`, fixed `syncActiveContractToAgents` ordering, moved `ignore`/`severity_overrides` into contract YAML, made invalid `expires_at` waivers fail closed, fixed `report.ts` forbid rule names and baseline reference label, hardened `scopeHelpers.ts`, and added strict CSP + nonces removing inline handlers and unsafe `innerHTML` across all 3 webviews.
+- **Performance & Bundling (Phase 1)**: Added shared multi-root `ContractEngine` / `SessionManager`, batched Git IPC (`cat-file --batch`, `update-index -z --index-info`), `fast`/`strict` snapshot modes with binary `DIRC` v2/v3 selective racy invalidation, scoped OS watcher, bundled JSON Schema & YAML snippets, `scripts/bench.mjs`, and shared lazy-loaded `dist/typescript.js` chunk (VSIX ~`2.37 MB`, down from `4.24 MB`).
+- **Scoped Expected-Value Check (Phase 4)**: Limited `expected_value_changed_with_implementation` to imported, same-stem, or same-directory production files.
+- Removed external `img.shields.io` SVG badge from PR comment Markdown for strict offline safety.
+
+---
+
 ## [0.4.8] - 2026-11-27
 
 ### Fixed
