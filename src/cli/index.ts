@@ -4,11 +4,13 @@ import path from "node:path";
 import { findRepositoryRoot } from "../git/cli";
 import { ContractEngine } from "../core/engine";
 import {
+  checkPathAgainstActivePolicy,
   ensurePolicyBaselineRef,
   getActiveContract,
   normalizeContractPath,
   policyTreeHash
 } from "../runtime/contracts";
+import { listCheckpoints, rollbackToCheckpoint, saveCheckpoint } from "../git/checkpoints";
 import { createWorkingTreeSnapshot } from "../git/snapshot";
 import { diffTrees } from "../git/diff";
 import { detectFindingsForWorkspace } from "../detectors";
@@ -120,6 +122,46 @@ export async function runCli(argv: string[], workingDirectory = process.cwd()): 
 
       process.stdout.write(`Compliance report generated: ${outputPath ?? generatedPath}\n`);
       return 0;
+    }
+    if (command === "check-path") {
+      const target = filtered[1];
+      if (!target) throw new Error("Usage: intent-contract check-path <file>");
+      const verdict = await checkPathAgainstActivePolicy(root, target);
+      if (filtered.includes("--format") && filtered[filtered.indexOf("--format") + 1] === "json") {
+        process.stdout.write(JSON.stringify(verdict, null, 2) + "\n");
+      } else {
+        process.stdout.write(`${verdict.message}\n`);
+      }
+      return verdict.status === "read_only" ? 1 : 0;
+    }
+    if (command === "checkpoint") {
+      const sub = filtered[1];
+      const active = await getActiveContract(root).catch(() => undefined);
+      const ro = active?.contract.scope.read_only ?? [];
+      if (sub === "save") {
+        const name = filtered[2];
+        if (!name) throw new Error("Usage: intent-contract checkpoint save <name>");
+        const info = await saveCheckpoint(root, name, ro);
+        process.stdout.write(`Saved checkpoint "${info.name}" (${info.treeHash.slice(0, 12)}).\n`);
+        return 0;
+      }
+      if (sub === "list") {
+        const list = await listCheckpoints(root);
+        if (list.length === 0) {
+          process.stdout.write("No checkpoints saved.\n");
+        } else {
+          for (const item of list) process.stdout.write(`${item.name}\t${item.treeHash.slice(0, 12)}\n`);
+        }
+        return 0;
+      }
+      if (sub === "rollback") {
+        const name = filtered[2];
+        if (!name) throw new Error("Usage: intent-contract checkpoint rollback <name>");
+        const res = await rollbackToCheckpoint(root, name, ro);
+        process.stdout.write(`Rolled back ${res.reverted.length} file(s) to checkpoint "${name}".\n`);
+        return 0;
+      }
+      throw new Error("Usage: intent-contract checkpoint <save|list|rollback> [name]");
     }
     if (command === "revert") {
       const file = filtered[1];
@@ -375,6 +417,8 @@ function writeUsage(): void {
     "  intent-contract audit [--policy <path>] [--save-baseline <path>] [--format text|json|sarif]\n" +
     "  intent-contract arch init [--format mermaid|drawio] [--depth <n>] [--output <path>]\n" +
     "  intent-contract report [--output <path>] [--badge <path>] [--pr-comment <path>]\n" +
+    "  intent-contract check-path <file> [--format json]\n" +
+    "  intent-contract checkpoint <save|list|rollback> [name]\n" +
     "  intent-contract revert <file>\n" +
     "  intent-contract hook install\n" +
     "  intent-contract guide\n" +

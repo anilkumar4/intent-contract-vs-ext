@@ -12,15 +12,22 @@ import type { FileChange, Finding } from "./detectors/types";
 import { diffTrees } from "./git/diff";
 import { createWorkingTreeSnapshot, type SnapshotMode } from "./git/snapshot";
 import { findRepositoryRoot, gitBuffer } from "./git/cli";
-import { ensurePolicyBaselineRef, policyTreeHash, revertIntentFile } from "./runtime/contracts";
+import { ensurePolicyBaselineRef, policyTreeHash, revertIntentFile, revertIntentHunk } from "./runtime/contracts";
+import { saveCheckpoint, listCheckpoints, rollbackToCheckpoint } from "./git/checkpoints";
 import { readSession, type ContractSession } from "./state/session";
-import { filterActiveFindings, readWaiversForContract, type Waiver } from "./state/waivers";
+import { extendWaiverTtl, filterActiveFindings, readWaiversForContract, revokeWaiver, type Waiver } from "./state/waivers";
+import { generatePrContractSummary } from "./state/prSummary";
 import { writeViolationSummary } from "./state/violations";
 import { copyFindingsForAgent, openFindingDiff, revertFindingFile, waiveFinding, type ActionContext } from "./ui/actions";
 import { BaselineContentProvider } from "./ui/baselineContentProvider";
 import { FindingDiagnostics } from "./ui/diagnostics";
 import { ContractStatusBar } from "./ui/statusBar";
-import { FindingsTreeProvider } from "./ui/treeView";
+import { FindingsTreeProvider, type FindingsGroupMode } from "./ui/treeView";
+import { PulseTreeProvider, SessionScopeTreeProvider, WaiversDebtTreeProvider } from "./ui/sidebarViews";
+import { IntentFileDecorationProvider } from "./ui/fileDecorations";
+import { IntentContractHoverProvider } from "./ui/hoverProvider";
+import { registerChatAndLmIntegration } from "./ui/chatIntegration";
+import { CONTRACT_PRESETS } from "./ui/presets";
 import { VisualContractBuilderPanel } from "./ui/visualBuilder";
 import { MissionControlDashboardPanel } from "./ui/dashboard";
 import { ArchitectureInspectorPanel } from "./ui/architectureInspector";
@@ -48,6 +55,10 @@ let queuedResolvers: Array<() => void> = [];
 let checkTimer: ReturnType<typeof setTimeout> | undefined;
 let statusBar: ContractStatusBar;
 let treeProvider: FindingsTreeProvider;
+let sessionTreeProvider: SessionScopeTreeProvider;
+let waiversTreeProvider: WaiversDebtTreeProvider;
+let pulseTreeProvider: PulseTreeProvider;
+let fileDecorationProvider: IntentFileDecorationProvider;
 let diagnostics: FindingDiagnostics;
 let codeLensProvider: IntentContractCodeLensProvider;
 let architecturePreviewText = "";
@@ -60,8 +71,21 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   output = vscode.window.createOutputChannel("Intent Contract");
   statusBar = new ContractStatusBar();
   treeProvider = new FindingsTreeProvider();
+  sessionTreeProvider = new SessionScopeTreeProvider();
+  waiversTreeProvider = new WaiversDebtTreeProvider();
+  pulseTreeProvider = new PulseTreeProvider();
+  fileDecorationProvider = new IntentFileDecorationProvider();
   diagnostics = new FindingDiagnostics();
-  context.subscriptions.push(output, statusBar, treeProvider, diagnostics);
+  context.subscriptions.push(
+    output,
+    statusBar,
+    treeProvider,
+    sessionTreeProvider,
+    waiversTreeProvider,
+    pulseTreeProvider,
+    fileDecorationProvider,
+    diagnostics
+  );
   architecturePreviewEmitter = new vscode.EventEmitter<vscode.Uri>();
   architecturePreviewUri = vscode.Uri.parse("intent-contract-architecture:/architecture-drift-preview.md");
   context.subscriptions.push(
@@ -72,7 +96,18 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     })
   );
 
-  context.subscriptions.push(vscode.window.registerTreeDataProvider("intentContractFindings", treeProvider));
+  context.subscriptions.push(
+    vscode.window.registerTreeDataProvider("intentContractSession", sessionTreeProvider),
+    vscode.window.registerTreeDataProvider("intentContractFindings", treeProvider),
+    vscode.window.registerTreeDataProvider("intentContractWaivers", waiversTreeProvider),
+    vscode.window.registerTreeDataProvider("intentContractPulse", pulseTreeProvider),
+    vscode.window.registerFileDecorationProvider(fileDecorationProvider),
+    vscode.languages.registerHoverProvider(
+      { scheme: "file" },
+      new IntentContractHoverProvider(() => ({ root, contract, findings: filterActiveFindings(findings, waivers) }))
+    )
+  );
+  registerChatAndLmIntegration(context, engine, () => root, () => runCheck("strict"));
 
   codeLensProvider = new IntentContractCodeLensProvider(() => ({
     root,
@@ -247,6 +282,145 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       }, uriArg instanceof vscode.Uri ? uriArg : undefined);
     }),
     vscode.commands.registerCommand("intentContract.revertFile", async (value?: unknown) => revertFindingFile(unwrapFinding(value) ?? await chooseCurrentFinding(), actionContext)),
+    vscode.commands.registerCommand("intentContract.revertHunk", async (value?: unknown) => {
+      const target = unwrapFinding(value) ?? await chooseCurrentFinding();
+      if (!target || !root) return;
+      try {
+        const reverted = await revertIntentHunk(root, target.file, target.line ?? 1);
+        if (!reverted) {
+          void vscode.window.showWarningMessage(`No matching hunk found at ${target.file}:${target.line ?? 1}. Use Revert File if needed.`);
+          return;
+        }
+        await runCheck("strict");
+        void vscode.window.showInformationMessage(`Reverted hunk at ${target.file}:${target.line ?? 1} to baseline.`);
+      } catch (err) {
+        void vscode.window.showErrorMessage(`Could not revert hunk: ${errorMessage(err)}`);
+      }
+    }),
+    vscode.commands.registerCommand("intentContract.groupFindings", async () => {
+      const choice = await vscode.window.showQuickPick(
+        [
+          { label: "By File", mode: "file" as FindingsGroupMode },
+          { label: "By Severity", mode: "severity" as FindingsGroupMode },
+          { label: "By Detector", mode: "detector" as FindingsGroupMode },
+          { label: "By Persona (Architect / QA / Dev)", mode: "persona" as FindingsGroupMode }
+        ],
+        { placeHolder: "Group Intent Contract Findings" }
+      );
+      if (choice) treeProvider.setGroupMode(choice.mode);
+    }),
+    vscode.commands.registerCommand("intentContract.filterFindings", async () => {
+      const text = await vscode.window.showInputBox({
+        prompt: "Filter findings by file, message, detector, or severity (leave empty to clear)",
+        value: treeProvider.getFilterText()
+      });
+      if (text !== undefined) treeProvider.setFilterText(text);
+    }),
+    vscode.commands.registerCommand("intentContract.saveCheckpoint", async () => {
+      const repoRoot = root ?? await workspaceRepositoryRoot();
+      if (!repoRoot) return;
+      const name = await vscode.window.showInputBox({
+        prompt: "Enter a name for this baseline checkpoint (e.g., after-schema)",
+        placeHolder: "step-1-complete"
+      });
+      if (!name) return;
+      try {
+        const info = await saveCheckpoint(repoRoot, name, contract?.scope.read_only ?? []);
+        void vscode.window.showInformationMessage(`Saved checkpoint "${info.name}" (${info.treeHash.slice(0, 8)}).`);
+      } catch (err) {
+        void vscode.window.showErrorMessage(`Could not save checkpoint: ${errorMessage(err)}`);
+      }
+    }),
+    vscode.commands.registerCommand("intentContract.rollbackCheckpoint", async () => {
+      const repoRoot = root ?? await workspaceRepositoryRoot();
+      if (!repoRoot) return;
+      const items = await listCheckpoints(repoRoot);
+      if (items.length === 0) {
+        void vscode.window.showInformationMessage("No saved Intent Contract checkpoints found.");
+        return;
+      }
+      const picked = await vscode.window.showQuickPick(
+        items.map((c) => ({ label: c.name, description: c.treeHash.slice(0, 12) })),
+        { placeHolder: "Choose checkpoint to roll back to" }
+      );
+      if (!picked) return;
+      try {
+        const res = await rollbackToCheckpoint(repoRoot, picked.label, contract?.scope.read_only ?? []);
+        await runCheck("strict");
+        void vscode.window.showInformationMessage(`Rolled back ${res.reverted.length} file(s) to checkpoint "${picked.label}".`);
+      } catch (err) {
+        void vscode.window.showErrorMessage(`Rollback failed: ${errorMessage(err)}`);
+      }
+    }),
+    vscode.commands.registerCommand("intentContract.copyPrSummary", async () => {
+      if (!session || !contract) {
+        void vscode.window.showWarningMessage("Start an Intent Contract session first.");
+        return;
+      }
+      const markdown = generatePrContractSummary(session, contract, findings, waivers);
+      await vscode.env.clipboard.writeText(markdown);
+      void vscode.window.showInformationMessage("PR Contract Summary copied to clipboard.");
+    }),
+    vscode.commands.registerCommand("intentContract.scmPreCommitCheck", async () => {
+      if (!root || !session) {
+        void vscode.window.showWarningMessage("No active Intent Contract session.");
+        return;
+      }
+      try {
+        const res = await engine.check(root, { index: true, snapshotMode: "strict" });
+        if (res.passed) {
+          void vscode.window.showInformationMessage(`Intent Contract pre-commit check PASSED (${res.warningCount} warning(s)).`);
+        } else {
+          void vscode.window.showErrorMessage(`Intent Contract pre-commit check FAILED: ${res.errorCount} error(s), ${res.warningCount} warning(s).`);
+        }
+      } catch (err) {
+        void vscode.window.showErrorMessage(`Pre-commit check failed: ${errorMessage(err)}`);
+      }
+    }),
+    vscode.commands.registerCommand("intentContract.revokeWaiver", async (item?: { waiverId?: string }) => {
+      if (!root || !item?.waiverId) return;
+      const removed = await revokeWaiver(root, item.waiverId);
+      if (removed) {
+        await runCheck("strict");
+        void vscode.window.showInformationMessage(`Revoked waiver ${item.waiverId.slice(0, 8)}.`);
+      }
+    }),
+    vscode.commands.registerCommand("intentContract.extendWaiver", async (item?: { waiverId?: string }) => {
+      if (!root || !item?.waiverId) return;
+      const updated = await extendWaiverTtl(root, item.waiverId, 24);
+      if (updated) {
+        await runCheck("strict");
+        void vscode.window.showInformationMessage(`Extended waiver ${item.waiverId.slice(0, 8)} by 24 hours.`);
+      }
+    }),
+    vscode.commands.registerCommand("intentContract.applyPreset", async () => {
+      const repoRoot = root ?? await workspaceRepositoryRoot();
+      if (!repoRoot) return;
+      const picked = await vscode.window.showQuickPick(
+        CONTRACT_PRESETS.map((p) => ({ label: p.title, description: p.description, preset: p })),
+        { placeHolder: "Choose a contract preset template" }
+      );
+      if (!picked) return;
+      const { preset } = picked;
+      const filePath = path.join(repoRoot, ".intent", `${preset.id}.yaml`);
+      await fs.mkdir(path.dirname(filePath), { recursive: true });
+      const yamlContent = [
+        `name: ${preset.id}`,
+        `intent: "${preset.title}"`,
+        `scope:`,
+        `  modify:`,
+        ...preset.scope.modify.map((m) => `    - "${m}"`),
+        `  read_only:`,
+        ...preset.scope.read_only.map((r) => `    - "${r}"`),
+        `forbid:`,
+        ...preset.forbid.map((f) => `  - ${f}`),
+        `allow_exceptions: false`,
+        ""
+      ].join("\n");
+      await fs.writeFile(filePath, yamlContent, "utf8");
+      const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(filePath));
+      await vscode.window.showTextDocument(doc);
+    }),
     vscode.commands.registerCommand("intentContract.waiveFinding", (value?: unknown) => waiveFinding(unwrapFinding(value), actionContext)),
     vscode.commands.registerCommand("intentContract.exportReport", async () => {
       if (!root || !session || !contract) {
@@ -513,7 +687,11 @@ async function stopContract(): Promise<void> {
   waivers = new Map();
   latestArchitectureAnalysis = undefined;
   diagnostics.update(undefined, []);
+  fileDecorationProvider.update({ root: undefined, contract: undefined, findings: [] });
   treeProvider.setState(false, [], waivers);
+  sessionTreeProvider.update({ findings: [], waivers: new Map() });
+  waiversTreeProvider.update({ findings: [], waivers: new Map() });
+  pulseTreeProvider.update({ findings: [], waivers: new Map() });
   statusBar.update(undefined, []);
   if (MissionControlDashboardPanel.currentPanel) void MissionControlDashboardPanel.currentPanel.refresh();
   if (ArchitectureInspectorPanel.currentPanel) void ArchitectureInspectorPanel.currentPanel.refresh();
@@ -542,6 +720,9 @@ async function configureAgents(context: vscode.ExtensionContext): Promise<void> 
     { label: "Google Antigravity", description: ".agents/mcp_config.json + .agents/rules/intent-contract.md", picked: true, integration: "antigravity" },
     { label: "Claude Code", description: ".mcp.json + CLAUDE.md section", picked: true, integration: "claude" },
     { label: "GitHub Copilot", description: ".vscode/mcp.json + .github/copilot-instructions.md", picked: true, integration: "copilot" },
+    { label: "OpenAI Codex CLI", description: "AGENTS.md rule section", picked: false, integration: "codex" },
+    { label: "OpenCode", description: ".opencode/rules/intent-contract.md", picked: false, integration: "opencode" },
+    { label: "Claude Code PreToolUse Advisory Hook", description: ".claude/settings.local.json (warns before editing read-only files)", picked: false, integration: "preedit" },
     { label: "Git Pre-Commit Hook", description: ".git/hooks/pre-commit (blocks commits on contract errors)", picked: true, integration: "precommit" },
     { label: "Git Pre-Push Hook", description: ".git/hooks/pre-push (blocks git push on contract errors)", picked: true, integration: "prepush" }
   ];
@@ -675,8 +856,15 @@ async function performCheck(snapshotMode: SnapshotMode = "strict"): Promise<void
       lastCheckedTree: currentTreeHash,
       lastTimings: { snapshotMs, diffMs, detectMs, totalMs }
     });
-    diagnostics.update(root, active);
+    diagnostics.update(root, active, {
+      contractFile: session.activeContract,
+      diagramFile: contract.architecture?.diagram
+    });
+    fileDecorationProvider.update({ root, contract, findings: active });
     treeProvider.setState(true, filteredFindings, nextWaivers);
+    sessionTreeProvider.update({ root, session, contract, findings: filteredFindings, waivers: nextWaivers, architectureAnalysis: latestArchitectureAnalysis });
+    waiversTreeProvider.update({ root, session, contract, findings: filteredFindings, waivers: nextWaivers, architectureAnalysis: latestArchitectureAnalysis });
+    pulseTreeProvider.update({ root, session, contract, findings: filteredFindings, waivers: nextWaivers, architectureAnalysis: latestArchitectureAnalysis });
     statusBar.update(contract.name, active);
     await writeViolationSummary(root, filteredFindings, nextWaivers);
 

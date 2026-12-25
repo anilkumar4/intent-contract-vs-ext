@@ -24,7 +24,9 @@ import {
   releaseBaseline,
   type SnapshotMode
 } from "../git/snapshot";
-import { revertFileToBaseline } from "../git/revert";
+import { revertFileToBaseline, revertHunkToBaseline } from "../git/revert";
+import { matchesPatterns } from "../detectors/scope";
+import { highRiskRule } from "../detectors/highRisk";
 import { readSession, removeSession, writeSession, type ContractSession } from "../state/session";
 import {
   addWaiver,
@@ -473,6 +475,61 @@ export async function revertIntentFile(root: string, file: string): Promise<void
   const change = diff.changes.find((item) => item.file === repoPath || item.oldFile === repoPath || item.newFile === repoPath);
   if (!change) throw new Error("The file has no changes relative to the active baseline: " + repoPath);
   await revertFileToBaseline(root, policyTree, change);
+}
+
+export async function revertIntentHunk(root: string, file: string, targetLine: number): Promise<boolean> {
+  const existing = await readSession(root);
+  if (!existing) throw new Error("No active Intent Contract session was found.");
+  const session = await ensurePolicyBaselineRef(root, existing);
+  const repoPath = normalizeContractPath(file, root);
+  const policyTree = policyTreeHash(session);
+  const active = await getActiveContract(root);
+  const currentTree = await createWorkingTreeSnapshot(root, active.contract.scope.read_only);
+  const diff = await diffTrees(root, policyTree, currentTree);
+  const change = diff.changes.find((item) => item.file === repoPath || item.oldFile === repoPath || item.newFile === repoPath);
+  if (!change) throw new Error("The file has no changes relative to the active baseline: " + repoPath);
+  return revertHunkToBaseline(root, policyTree, change, targetLine);
+}
+
+export interface PathPolicyCheck {
+  file: string;
+  status: "allowed" | "outside_modify" | "read_only" | "high_risk" | "no_session";
+  message: string;
+}
+
+export async function checkPathAgainstActivePolicy(root: string, targetPath: string): Promise<PathPolicyCheck> {
+  const repoPath = normalizeContractPath(targetPath, root);
+  const existing = await readSession(root);
+  if (!existing) {
+    return { file: repoPath, status: "no_session", message: "No active Intent Contract session." };
+  }
+  const active = await getActiveContract(root);
+  const implicitReadOnly = [
+    ".intent/**",
+    ...(active.contract.architecture?.diagram ? [active.contract.architecture.diagram] : [])
+  ];
+  if (matchesPatterns(repoPath, implicitReadOnly) || matchesPatterns(repoPath, active.contract.scope.read_only)) {
+    return {
+      file: repoPath,
+      status: "read_only",
+      message: `BLOCKED: "${repoPath}" is protected read-only by Intent Contract "${active.contract.name}".`
+    };
+  }
+  if (active.contract.forbid.includes("high_risk_files") && highRiskRule(repoPath, active.contract)) {
+    return {
+      file: repoPath,
+      status: "high_risk",
+      message: `WARNING: "${repoPath}" is classified as high-risk by Intent Contract "${active.contract.name}".`
+    };
+  }
+  if (!matchesPatterns(repoPath, active.contract.scope.modify)) {
+    return {
+      file: repoPath,
+      status: "outside_modify",
+      message: `WARNING: "${repoPath}" is outside scope.modify for Intent Contract "${active.contract.name}".`
+    };
+  }
+  return { file: repoPath, status: "allowed", message: `OK: "${repoPath}" is permitted by Intent Contract "${active.contract.name}".` };
 }
 
 export function normalizeContractPath(value: string, root = process.cwd()): string {

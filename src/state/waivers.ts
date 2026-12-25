@@ -216,6 +216,43 @@ export async function writePrWaiver(root: string, waiver: Waiver): Promise<strin
   return filePath;
 }
 
+export async function revokeWaiver(root: string, id: string): Promise<boolean> {
+  let removed = false;
+  const local = await readLocalWaiversOnly(root);
+  if (local.delete(id)) {
+    await fs.mkdir(path.dirname(waiverPath(root)), { recursive: true });
+    await fs.writeFile(waiverPath(root), `${JSON.stringify([...local.values()].sort((a, b) => a.id.localeCompare(b.id)), null, 2)}\n`, "utf8");
+    removed = true;
+  }
+  const safeId = id.replace(/[^A-Za-z0-9_.-]/g, "_").slice(0, 80) || "waiver";
+  try {
+    await fs.unlink(path.join(prWaiversDir(root), `${safeId}.yaml`));
+    removed = true;
+  } catch (error) {
+    if (!isMissing(error)) throw error;
+  }
+  return removed;
+}
+
+export async function extendWaiverTtl(root: string, id: string, extraHours = 24): Promise<Waiver | undefined> {
+  const all = await readWaivers(root);
+  const existing = all.get(id);
+  if (!existing) return undefined;
+  const baseMs = existing.expires_at && !Number.isNaN(Date.parse(existing.expires_at))
+    ? Math.max(Date.now(), Date.parse(existing.expires_at))
+    : Date.now();
+  const updated: Waiver = {
+    ...existing,
+    expires_at: new Date(baseMs + extraHours * 3600_000).toISOString()
+  };
+  if (existing.source === "pr_yaml") {
+    await writePrWaiver(root, updated);
+  } else {
+    await addWaiver(root, updated);
+  }
+  return updated;
+}
+
 async function readLocalWaiversOnly(root: string): Promise<Map<string, Waiver>> {
   try {
     const content = await fs.readFile(waiverPath(root), "utf8");

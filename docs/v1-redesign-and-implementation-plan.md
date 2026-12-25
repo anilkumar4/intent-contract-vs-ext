@@ -2,7 +2,7 @@
 
 > **Date:** 2026-12-25  
 > **Baseline Audited:** `v0.4.8` (`Intent-Contract-VS-EXT`)  
-> **Current Progress:** **Phase 0 (`v0.4.9` — core fixes), Phase 1 (`v0.5.0`), & Phase 2 (`v0.6.0` — Architect Power & 3-Tier Policy Engine) complete (21/21 test files, 170/170 tests green, VSIX 2.32 MB)**  
+> **Current Progress:** **Phase 0 (`v0.4.9`), Phase 1 (`v0.5.0`), Phase 2 (`v0.6.0`), & Phase 3 (`v0.7.0` — Developer Cockpit & Native VS Code Experience) complete (22/22 test files, 176/176 tests green, VSIX 2.33 MB)**  
 > **Goal:** Eliminate all P0 correctness, security, and trust loopholes discovered in the `v0.4.8` audit, redesign the core into a unified multi-root hierarchical policy engine, and deliver best-in-class controls for **Application Architects**, **Developers**, and **Testers / QA / SDETs**.
 
 ---
@@ -355,43 +355,42 @@ flowchart TD
 
 ### 3.1 Native Explorer & Editor Affordances
 - **Tasks:**
-  - [ ] **`FileDecorationProvider`** (`src/ui/fileDecorations.ts` — new): badge files in VS Code Explorer with `RO` (read-only), `MOD` (in-scope), `OUT` (out-of-scope), `HR` (high-risk), and tint color using `ThemeColor`.
-  - [ ] **Surgical Remediation — `Revert Hunk` & `Restore Symbol`:**
-    - Add inline diff gutter decorations showing baseline vs. current violation hunks.
-    - Add `HoverProvider` explaining *which policy tier* flagged the line + clickable actions: `Revert Hunk`, `Restore Symbol`, `Add to Task Scope`, `Request Waiver`.
-    - Keep `Revert File` as an explicit secondary option.
-  - [ ] **Enhanced Diagnostics:**
-    - Populate `diagnostic.relatedInformation` linking straight to the diagram edge, `policy.yaml` line, or baseline symbol definition!
-    - Keep full-line range (already fixed in `v0.4.8`) and refine exact column spans when AST nodes are available.
+  - [x] **`FileDecorationProvider`** (`src/ui/fileDecorations.ts`): badges files in VS Code Explorer with `RO`, `RO!`, `MOD`, `OUT`, `HR` using `ThemeColor` tinting.
+  - [x] **Surgical Remediation — `Revert Hunk` & Hover Actions:**
+    - Added `revertHunkToBaseline()` (`src/git/revert.ts`), `revertIntentHunk()` (`src/runtime/contracts.ts`), and `intentContract.revertHunk` restoring only the single diff hunk containing `targetLine` while preserving other edits in the file.
+    - Added `IntentContractHoverProvider` (`src/ui/hoverProvider.ts`) showing the enforcing policy tier/detector/rule with clickable `Revert Hunk`, `Open Diff`, `Add to Scope`, `Waive`, and `Revert File` links.
+    - Kept `Revert File` as an explicit secondary option.
+    - [ ] Inline diff gutter decorations and AST-level `Restore Symbol` (follow-up enhancement with Phase 4 AST adapter).
+  - [x] **Enhanced Diagnostics:**
+    - Populated `diagnostic.relatedInformation` in `src/ui/diagnostics.ts` linking straight to the enforcing diagram or contract/policy YAML.
+    - Kept full-line range (`0..MAX_SAFE_INTEGER`).
 
 ### 3.2 Multi-View Sidebar Redesign
-Split the single tree (`src/ui/treeView.ts`) into 4 focused views inside the existing `intent-contract-sidebar` container:
-- [ ] **Active Session & Scope** — active repo switcher (multi-root), Tier 1/2/3 summary, baseline SHA, elapsed timer, allowed/read-only path tree, quick Start/Stop/Checkpoint buttons.
-- [ ] **Findings** — group toggle (`By File` | `By Severity` | `By Detector` | `By Persona`), text filter box, inline `Diff` / `Revert Hunk` / `Waive` / `Copy Prompt`.
-- [ ] **Waivers & Debt** — grouped into `Active`, `Expiring Soon (<24h)`, `Expired`, and `Legacy Debt`, with inline `Revoke` and `Extend TTL`.
-- [ ] **Architecture & QA Pulse** — compact counts for boundary breaches, cycles, debt delta, assertion delta, untested modified files, and one-click openers for Inspector / QA View.
+Split the single tree (`src/ui/treeView.ts`) into 4 focused views inside `intent-contract-sidebar` (`src/ui/sidebarViews.ts`):
+- [x] **Active Session & Scope** (`intentContractSession`) — baseline SHA, elapsed timer, allowed/read-only path trees, `Save Checkpoint`, `Copy PR Summary`, `Stop Session`.
+- [x] **Findings** (`intentContractFindings`) — group toggle (`By File` | `By Severity` | `By Detector` | `By Persona`), text filter (`intentContract.filterFindings`), inline `Diff` / `Revert` / `Waive`.
+- [x] **Waivers & Debt** (`intentContractWaivers`) — grouped into `Active`, `Expiring <24h`, `Expired`, and `Legacy Arch Debt`, with inline `Extend Waiver (+24h)` and `Revoke Waiver` (`extendWaiverTtl` / `revokeWaiver` in `src/state/waivers.ts`).
+- [x] **Architecture & QA Pulse** (`intentContractPulse`) — compact counts for boundary breaches, cycles, frozen debt, resolved debt, QA findings, API breaking changes, and migration findings.
 
 ### 3.3 Source Control (SCM) Integration & Checkpoints
 - **Tasks:**
-  - [ ] Contribute `scm/title` action button: **Intent Contract Pre-Commit Check** with live icon state (green/red).
-  - [ ] Add **Baseline Checkpoints**:
-    - `Intent Contract: Save Checkpoint` (e.g., `after-schema`, `step-2-complete`) pinned as `refs/intent-contract/checkpoints/<session>/<name>`.
-    - `Intent Contract: Diff vs Checkpoint` and `Rollback to Checkpoint` so developers can discard one bad AI turn without losing earlier good work.
-  - [ ] Add "Generate PR Contract Summary" command inserting a clean Markdown summary block into the PR description / clipboard.
+  - [x] Contributed `scm/title` action button: `intentContract.scmPreCommitCheck` (**Intent Contract Pre-Commit Check**).
+  - [x] Added **Baseline Checkpoints** (`src/git/checkpoints.ts` using `refs/intent-contract/checkpoints/<name>`): `saveCheckpoint`, `listCheckpoints`, `rollbackToCheckpoint`, `deleteCheckpoint`, VS Code commands (`intentContract.saveCheckpoint`, `intentContract.rollbackCheckpoint`), and CLI (`intent-contract checkpoint save|list|rollback`).
+  - [x] Added **Generate PR Contract Summary** (`src/state/prSummary.ts`, `intentContract.copyPrSummary`) copying a clean Markdown summary block to the clipboard.
 
 ### 3.4 Visual Contract Builder v2 & Mission Control v2
 - **Tasks:**
-  - [ ] Convert `MissionControlDashboardPanel` (`src/ui/dashboard.ts`) to incremental `postMessage` updates + add trend sparkline across session checks + clickable rows that jump to editor/diff.
-  - [ ] Add **Preset Template Gallery** in Visual Builder: `Bugfix (Single File)`, `Feature Slice (Code + Tests)`, `Strict Refactor (Freeze Tests)`, `Docs Only`, `Dependency Upgrade`, `Security Hotfix`.
-  - [ ] Add **Deterministic Auto-Scope Suggestions**: infer candidate `scope.modify` & `modify_symbols` from current Git diff, open editor tabs, or depth-1 references (using `vscode.executeReferenceProvider`).
-  - [ ] Add **Impact Preview**: before saving contract edits, preview *"X modified files would flip from Warning → Compliant / Compliant → Error"*.
+  - [x] Converted `MissionControlDashboardPanel` (`src/ui/dashboard.ts`) to static shell HTML + incremental `postMessage` (`updateState`) with inline session **trend sparkline SVG**, `Copy PR Summary` button, and clickable finding rows that jump to editor file/line (zero unsafe `innerHTML`).
+  - [x] Added **Preset Template Gallery** (`src/ui/presets.ts`: `Bugfix (Single File)`, `Feature Slice (Code + Tests)`, `Strict Refactor (Freeze Tests)`, `Docs Only`, `Dependency Upgrade`, `Security Hotfix`) exposed via `intentContract.applyPreset`.
+  - [x] Added **Auto-Scope Suggestion** (`suggestAutoScope`) and **Impact Preview** (`calculateScopeImpact`) helpers in `src/ui/presets.ts` (unit-tested in `test/core/phase3.test.ts`).
+  - [ ] Embed interactive Preset Gallery / Auto-Scope / Impact Preview panels directly inside the `VisualContractBuilderPanel` webview UI (follow-up UI polish).
 
 ### 3.5 Native VS Code Chat & Pre-Edit Agent Hooks
 - **Tasks:**
-  - [ ] Register native **VS Code Language Model Tools** (`vscode.lm.registerTool`) wrapping `get_active_contract`, `verify_intent_contract`, `get_remediation_instructions`, and scoped `revert_out_of_scope_files` for built-in Copilot Chat / VS Code agents.
-  - [ ] Register **`@intent` Chat Participant** (`vscode.chat.createChatParticipant`): supports `/status`, `/check`, `/explain`, `/scope`, `/prompt`, `/audit`.
-  - [ ] Upgrade `src/config/agentConfig.ts` to optionally configure **pre-edit advisory hooks** (e.g. Claude Code `PreToolUse` script calling `intent-contract check-path <file>`) so agents are warned *before* modifying a `read_only` path instead of discovering violations afterward.
-  - [ ] Add Codex CLI (`~/.codex/` / `AGENTS.md`) and OpenCode configuration targets alongside Cursor, Antigravity, Claude Code, and GitHub Copilot.
+  - [x] Added runtime feature-detected **VS Code Language Model Tools** (`src/ui/chatIntegration.ts`: `intent_get_active_contract`, `intent_verify_contract`, `intent_get_remediation`, `intent_revert_out_of_scope`) preserving compatibility with `engines.vscode: ^1.85.0`.
+  - [x] Added runtime feature-detected **`@intent` Chat Participant** (`src/ui/chatIntegration.ts`) supporting `/status`, `/check`, `/explain`, `/scope`, `/prompt`, `/audit`.
+  - [x] Upgraded `src/config/agentConfig.ts` with optional **Claude Code `PreToolUse` advisory hook** (`installPreEditAdvisoryHook` calling `intent-contract check-path`) and added `intent-contract check-path <file> [--format json]` to CLI (`src/cli/index.ts`).
+  - [x] Added OpenAI Codex CLI (`AGENTS.md`) and OpenCode (`.opencode/rules/intent-contract.md`) targets alongside Cursor, Antigravity, Claude Code, and GitHub Copilot.
 
 ---
 

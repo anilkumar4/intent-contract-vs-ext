@@ -2,10 +2,15 @@ import * as vscode from "vscode";
 import path from "node:path";
 import type { Finding } from "../detectors/types";
 
+export interface DiagnosticsPolicyContext {
+  contractFile?: string;
+  diagramFile?: string;
+}
+
 export class FindingDiagnostics {
   private readonly collection = vscode.languages.createDiagnosticCollection("intent-contract");
 
-  update(root: string | undefined, findings: Finding[]): void {
+  update(root: string | undefined, findings: Finding[], policyContext?: DiagnosticsPolicyContext): void {
     this.collection.clear();
     if (!root) return;
     const byFile = new Map<string, vscode.Diagnostic[]>();
@@ -19,6 +24,23 @@ export class FindingDiagnostics {
       );
       diagnostic.source = "Intent Contract";
       diagnostic.code = finding.id;
+
+      // Link diagnostic directly to the enforcing diagram or contract/policy YAML when supported.
+      const relatedRef = finding.detector === "architecture_drift" && policyContext?.diagramFile
+        ? { file: policyContext.diagramFile, label: "Enforcing architecture diagram" }
+        : policyContext?.contractFile
+          ? { file: policyContext.contractFile, label: "Enforcing intent contract / policy" }
+          : undefined;
+      if (relatedRef && typeof vscode.DiagnosticRelatedInformation === "function" && typeof vscode.Location === "function") {
+        const refUri = vscode.Uri.file(path.join(root, ...relatedRef.file.replace(/\\/g, "/").split("/")));
+        diagnostic.relatedInformation = [
+          new vscode.DiagnosticRelatedInformation(
+            new vscode.Location(refUri, new vscode.Range(0, 0, 0, 0)),
+            relatedRef.label
+          )
+        ];
+      }
+
       const uri = vscode.Uri.file(filePath);
       const list = byFile.get(uri.toString()) ?? [];
       list.push(diagnostic);

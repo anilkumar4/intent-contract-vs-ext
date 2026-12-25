@@ -23,6 +23,48 @@ export async function revertFileToBaseline(root: string, baselineTreeHash: strin
   await restoreBaselinePath(root, baselineTreeHash, baselinePath);
 }
 
+/**
+ * Surgically restores only the single diff hunk containing `targetLine` (1-indexed)
+ * back to its baseline content while keeping all other edits in the file intact.
+ */
+export async function revertHunkToBaseline(
+  root: string,
+  baselineTreeHash: string,
+  change: FileChange,
+  targetLine: number
+): Promise<boolean> {
+  if (change.status !== "M" || !change.hunks || change.hunks.length === 0) {
+    await revertFileToBaseline(root, baselineTreeHash, change);
+    return true;
+  }
+  const hunk = change.hunks.find((candidate) => {
+    const addedOrContextCount = candidate.lines.filter((l) => l.kind !== "delete").length;
+    const endLine = candidate.newStart + Math.max(0, addedOrContextCount - 1);
+    return targetLine >= candidate.newStart && targetLine <= Math.max(candidate.newStart, endLine);
+  });
+  if (!hunk) return false;
+
+  const repoPath = change.newFile ?? change.file;
+  const absolutePath = resolveRepoFile(root, repoPath);
+  const currentRaw = await fs.readFile(absolutePath, "utf8");
+  const eol = currentRaw.includes("\r\n") ? "\r\n" : "\n";
+  const hadTrailingNewline = currentRaw.endsWith("\n");
+  const lines = currentRaw.split(/\r?\n/);
+  if (hadTrailingNewline && lines.at(-1) === "") lines.pop();
+
+  const currentCount = hunk.lines.filter((l) => l.kind !== "delete").length;
+  const startIdx = Math.max(0, hunk.newStart - 1);
+  const originalLines = hunk.lines
+    .filter((l) => l.kind !== "add")
+    .map((l) => l.text);
+
+  lines.splice(startIdx, currentCount, ...originalLines);
+  const nextContent = lines.join(eol) + (hadTrailingNewline ? eol : "");
+  await ensureSafeParentDirectories(root, path.dirname(absolutePath));
+  await fs.writeFile(absolutePath, nextContent, "utf8");
+  return true;
+}
+
 async function restoreBaselinePath(root: string, baselineTreeHash: string, repoPath: string): Promise<void> {
   const absolutePath = resolveRepoFile(root, repoPath);
   const content = await gitBuffer(root, ["cat-file", "blob", `${baselineTreeHash}:${repoPath}`]);

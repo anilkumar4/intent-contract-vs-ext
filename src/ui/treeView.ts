@@ -2,11 +2,14 @@ import * as vscode from "vscode";
 import type { Finding } from "../detectors/types";
 import { filterActiveFindings, findWaiverForFinding, type Waiver } from "../state/waivers";
 
-type TreeNode = FileGroupNode | WaivedGroupNode | FindingNode | EmptyNode;
+export type FindingsGroupMode = "file" | "severity" | "detector" | "persona";
 
-interface FileGroupNode {
-  kind: "file";
-  file: string;
+type TreeNode = GroupNode | WaivedGroupNode | FindingNode | EmptyNode;
+
+interface GroupNode {
+  kind: "group";
+  label: string;
+  icon: string;
   findings: Finding[];
 }
 
@@ -29,12 +32,24 @@ interface EmptyNode {
   icon?: vscode.ThemeIcon;
 }
 
+export function personaForFinding(finding: Finding): "Architect" | "QA / Tester" | "Developer" {
+  if (finding.detector === "architecture_drift" || finding.detector === "api_contract" || finding.detector === "migrations") {
+    return "Architect";
+  }
+  if (finding.detector === "test_weakening" || finding.detector === "tautological_tests") {
+    return "QA / Tester";
+  }
+  return "Developer";
+}
+
 export class FindingsTreeProvider implements vscode.TreeDataProvider<TreeNode> {
   private readonly changed = new vscode.EventEmitter<TreeNode | undefined | void>();
   readonly onDidChangeTreeData = this.changed.event;
   private findings: Finding[] = [];
   private waivers = new Map<string, Waiver>();
   private active = false;
+  private groupMode: FindingsGroupMode = "file";
+  private filterText = "";
 
   setState(active: boolean, findings: Finding[], waivers: Map<string, Waiver>): void {
     this.active = active;
@@ -43,15 +58,33 @@ export class FindingsTreeProvider implements vscode.TreeDataProvider<TreeNode> {
     this.changed.fire();
   }
 
+  setGroupMode(mode: FindingsGroupMode): void {
+    this.groupMode = mode;
+    this.changed.fire();
+  }
+
+  getGroupMode(): FindingsGroupMode {
+    return this.groupMode;
+  }
+
+  setFilterText(text: string): void {
+    this.filterText = text.trim().toLowerCase();
+    this.changed.fire();
+  }
+
+  getFilterText(): string {
+    return this.filterText;
+  }
+
   getTreeItem(element: TreeNode): vscode.TreeItem {
-    if (element.kind === "file") {
-      const item = new vscode.TreeItem(element.file, vscode.TreeItemCollapsibleState.Collapsed);
+    if (element.kind === "group") {
+      const item = new vscode.TreeItem(`${element.label} (${element.findings.length})`, vscode.TreeItemCollapsibleState.Collapsed);
       item.contextValue = "intentFileGroup";
-      item.iconPath = new vscode.ThemeIcon("file");
+      item.iconPath = new vscode.ThemeIcon(element.icon);
       return item;
     }
     if (element.kind === "waivedGroup") {
-      const item = new vscode.TreeItem("Waived Findings", vscode.TreeItemCollapsibleState.Collapsed);
+      const item = new vscode.TreeItem(`Waived Findings (${element.findings.length})`, vscode.TreeItemCollapsibleState.Collapsed);
       item.contextValue = "intentWaivedGroup";
       item.iconPath = new vscode.ThemeIcon("shield");
       return item;
@@ -64,7 +97,7 @@ export class FindingsTreeProvider implements vscode.TreeDataProvider<TreeNode> {
     }
     const { finding, waiver } = element;
     const item = new vscode.TreeItem(finding.message, vscode.TreeItemCollapsibleState.None);
-    item.description = `${finding.detector} · ${finding.severity}${finding.line ? ` · line ${finding.line}` : ""}`;
+    item.description = `${finding.file}${finding.line ? `:${finding.line}` : ""} · ${finding.detector} · ${finding.severity}`;
     item.tooltip = `${finding.file}${finding.line ? `:${finding.line}` : ""}\n${finding.evidence}${waiver ? `\nReason: ${waiver.reason}` : ""}`;
     item.contextValue = waiver ? "intentWaivedFinding" : "intentFinding";
     item.iconPath = waiver
@@ -81,7 +114,7 @@ export class FindingsTreeProvider implements vscode.TreeDataProvider<TreeNode> {
   }
 
   getChildren(element?: TreeNode): TreeNode[] {
-    if (element?.kind === "file") {
+    if (element?.kind === "group") {
       return element.findings.map((finding) => ({ kind: "finding", finding }));
     }
     if (element?.kind === "waivedGroup") {
@@ -89,26 +122,35 @@ export class FindingsTreeProvider implements vscode.TreeDataProvider<TreeNode> {
     }
     if (element) return [];
 
-    const activeFindings = filterActiveFindings(this.findings, this.waivers);
+    const filteredAll = this.filterText
+      ? this.findings.filter((f) =>
+        `${f.file} ${f.message} ${f.detector} ${f.rule ?? ""} ${f.severity}`.toLowerCase().includes(this.filterText)
+      )
+      : this.findings;
+
+    const activeFindings = filterActiveFindings(filteredAll, this.waivers);
     const activeIds = new Set(activeFindings.map((finding) => finding.id));
-    const waivedFindings = this.findings.filter((finding) => !activeIds.has(finding.id));
-    const groups = new Map<string, Finding[]>();
+    const waivedFindings = filteredAll.filter((finding) => !activeIds.has(finding.id));
+
+    const groups = new Map<string, { icon: string; items: Finding[] }>();
     for (const finding of activeFindings) {
-      const list = groups.get(finding.file) ?? [];
-      list.push(finding);
-      groups.set(finding.file, list);
+      const { key, icon } = this.groupKeyFor(finding);
+      const bucket = groups.get(key) ?? { icon, items: [] };
+      bucket.items.push(finding);
+      groups.set(key, bucket);
     }
+
     const roots: TreeNode[] = [...groups.entries()]
       .sort(([left], [right]) => left.localeCompare(right))
-      .map(([file, items]) => ({ kind: "file", file, findings: items }));
+      .map(([label, bucket]) => ({ kind: "group", label, icon: bucket.icon, findings: bucket.items }));
     if (waivedFindings.length > 0) roots.push({ kind: "waivedGroup", findings: waivedFindings, waivers: this.waivers });
     if (roots.length === 0) {
       if (this.active) {
         roots.push(
           {
             kind: "empty",
-            message: "No active findings (100% compliant)",
-            icon: new vscode.ThemeIcon("pass-filled")
+            message: this.filterText ? `No findings match filter "${this.filterText}"` : "No active findings (100% compliant)",
+            icon: new vscode.ThemeIcon(this.filterText ? "filter" : "pass-filled")
           },
           {
             kind: "empty",
@@ -159,6 +201,28 @@ export class FindingsTreeProvider implements vscode.TreeDataProvider<TreeNode> {
       }
     }
     return roots;
+  }
+
+  private groupKeyFor(finding: Finding): { key: string; icon: string } {
+    switch (this.groupMode) {
+      case "severity":
+        return {
+          key: finding.severity === "error" ? "Errors" : "Warnings",
+          icon: finding.severity === "error" ? "error" : "warning"
+        };
+      case "detector":
+        return { key: finding.detector, icon: "symbol-ruler" };
+      case "persona": {
+        const persona = personaForFinding(finding);
+        return {
+          key: persona,
+          icon: persona === "Architect" ? "type-hierarchy" : persona === "QA / Tester" ? "beaker" : "code"
+        };
+      }
+      case "file":
+      default:
+        return { key: finding.file, icon: "file" };
+    }
   }
 
   dispose(): void {

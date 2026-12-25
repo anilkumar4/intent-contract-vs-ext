@@ -143,6 +143,56 @@
         "command": "intentContract.reportIssue",
         "title": "Intent Contract: Report an Issue / Submit Feedback",
         "icon": "$(comment-discussion)"
+      },
+      {
+        "command": "intentContract.revertHunk",
+        "title": "Intent Contract: Revert Hunk to Baseline",
+        "icon": "$(discard)"
+      },
+      {
+        "command": "intentContract.groupFindings",
+        "title": "Intent Contract: Group Findings",
+        "icon": "$(group-by-ref-type)"
+      },
+      {
+        "command": "intentContract.filterFindings",
+        "title": "Intent Contract: Filter Findings",
+        "icon": "$(filter)"
+      },
+      {
+        "command": "intentContract.saveCheckpoint",
+        "title": "Intent Contract: Save Checkpoint",
+        "icon": "$(bookmark)"
+      },
+      {
+        "command": "intentContract.rollbackCheckpoint",
+        "title": "Intent Contract: Rollback to Checkpoint",
+        "icon": "$(history)"
+      },
+      {
+        "command": "intentContract.copyPrSummary",
+        "title": "Intent Contract: Copy PR Contract Summary",
+        "icon": "$(copy)"
+      },
+      {
+        "command": "intentContract.scmPreCommitCheck",
+        "title": "Intent Contract Pre-Commit Check",
+        "icon": "$(shield)"
+      },
+      {
+        "command": "intentContract.revokeWaiver",
+        "title": "Revoke Waiver",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "intentContract.extendWaiver",
+        "title": "Extend Waiver (+24h)",
+        "icon": "$(clock)"
+      },
+      {
+        "command": "intentContract.applyPreset",
+        "title": "Intent Contract: Create Contract from Preset Gallery",
+        "icon": "$(layers)"
       }
     ],
     "viewsContainers": {
@@ -157,8 +207,26 @@
     "views": {
       "intent-contract-sidebar": [
         {
+          "id": "intentContractSession",
+          "name": "Active Session & Scope",
+          "icon": "media/activitybar.svg",
+          "when": "workspaceFolderCount > 0"
+        },
+        {
           "id": "intentContractFindings",
           "name": "Intent Contract Findings",
+          "icon": "media/activitybar.svg",
+          "when": "workspaceFolderCount > 0"
+        },
+        {
+          "id": "intentContractWaivers",
+          "name": "Waivers & Debt",
+          "icon": "media/activitybar.svg",
+          "when": "workspaceFolderCount > 0"
+        },
+        {
+          "id": "intentContractPulse",
+          "name": "Architecture & QA Pulse",
           "icon": "media/activitybar.svg",
           "when": "workspaceFolderCount > 0"
         }
@@ -217,9 +285,26 @@
           "group": "navigation@3"
         },
         {
-          "command": "intentContract.openGuide",
+          "command": "intentContract.groupFindings",
           "when": "view == intentContractFindings",
           "group": "navigation@4"
+        },
+        {
+          "command": "intentContract.filterFindings",
+          "when": "view == intentContractFindings",
+          "group": "navigation@5"
+        },
+        {
+          "command": "intentContract.openGuide",
+          "when": "view == intentContractFindings",
+          "group": "navigation@6"
+        }
+      ],
+      "scm/title": [
+        {
+          "command": "intentContract.scmPreCommitCheck",
+          "when": "scmProvider == git",
+          "group": "navigation"
         }
       ],
       "editor/context": [
@@ -266,6 +351,16 @@
           "command": "intentContract.waiveFinding",
           "when": "view == intentContractFindings && viewItem == intentFinding",
           "group": "inline@3"
+        },
+        {
+          "command": "intentContract.extendWaiver",
+          "when": "view == intentContractWaivers && viewItem == intentWaiverItem",
+          "group": "inline@1"
+        },
+        {
+          "command": "intentContract.revokeWaiver",
+          "when": "view == intentContractWaivers && viewItem == intentWaiverItem",
+          "group": "inline@2"
         }
       ]
     },

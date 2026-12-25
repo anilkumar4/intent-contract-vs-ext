@@ -3,7 +3,7 @@ import fsSync from "node:fs";
 import path from "node:path";
 import { gitText } from "../git/cli";
 
-export type AgentIntegration = "cursor" | "antigravity" | "claude" | "copilot" | "precommit" | "prepush";
+export type AgentIntegration = "cursor" | "antigravity" | "claude" | "copilot" | "codex" | "opencode" | "preedit" | "precommit" | "prepush";
 
 const START_MARKER = "<!-- BEGIN INTENT CONTRACT GENERATED RULE -->";
 const END_MARKER = "<!-- END INTENT CONTRACT GENERATED RULE -->";
@@ -34,6 +34,15 @@ export async function configureAgentIntegrations(
       await writeMcpConfig(path.join(root, ".vscode", "mcp.json"), serverConfig(extensionPath, root), "servers");
       await appendRuleFile(path.join(root, ".github", "copilot-instructions.md"), agentRule);
       configured.push("GitHub Copilot");
+    } else if (integration === "codex") {
+      await appendRuleFile(path.join(root, "AGENTS.md"), agentRule);
+      configured.push("OpenAI Codex CLI (AGENTS.md)");
+    } else if (integration === "opencode") {
+      await writeRuleFile(path.join(root, ".opencode", "rules", "intent-contract.md"), agentRule);
+      configured.push("OpenCode");
+    } else if (integration === "preedit") {
+      await installPreEditAdvisoryHook(root, path.join(extensionPath, "dist", "cli.js"));
+      configured.push("Claude Code PreToolUse advisory hook");
     } else if (integration === "precommit") {
       await installPreCommitHook(root, path.join(extensionPath, "dist", "cli.js"));
       configured.push("Git pre-commit hook");
@@ -103,6 +112,33 @@ export async function appendRuleFile(filePath: string, rule: string): Promise<vo
   const next = upsertMarkedRule(source, rule);
   await fs.mkdir(path.dirname(filePath), { recursive: true });
   await fs.writeFile(filePath, next, "utf8");
+}
+
+export async function installPreEditAdvisoryHook(root: string, cliPath: string): Promise<string> {
+  const settingsPath = path.join(root, ".claude", "settings.local.json");
+  await assertRegularFileOrMissing(settingsPath);
+  const existingRaw = await readIfPresent(settingsPath);
+  let settings: Record<string, unknown> = {};
+  if (existingRaw?.trim()) {
+    const parsed = JSON.parse(existingRaw) as unknown;
+    if (!isRecord(parsed)) throw new Error("Existing .claude/settings.local.json must contain a JSON object.");
+    settings = parsed;
+  }
+  const hooks = isRecord(settings.hooks) ? { ...settings.hooks } : {};
+  const existingPre = Array.isArray(hooks.PreToolUse) ? [...hooks.PreToolUse] : [];
+  const commandStr = `node ${shellQuote(cliPath)} check-path "$TOOL_INPUT_FILE_PATH"`;
+  const alreadyPresent = existingPre.some((entry) => JSON.stringify(entry).includes("check-path"));
+  if (!alreadyPresent) {
+    existingPre.push({
+      matcher: "Edit|Write|MultiEdit",
+      hooks: [{ type: "command", command: commandStr }]
+    });
+  }
+  hooks.PreToolUse = existingPre;
+  settings.hooks = hooks;
+  await fs.mkdir(path.dirname(settingsPath), { recursive: true });
+  await fs.writeFile(settingsPath, JSON.stringify(settings, null, 2) + "\n", "utf8");
+  return settingsPath;
 }
 
 export async function installPreCommitHook(root: string, cliPath: string): Promise<void> {
