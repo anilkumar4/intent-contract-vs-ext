@@ -72,7 +72,7 @@ export function detectTestWeakening(changes: FileChange[]): Finding[] {
       continue;
     }
 
-    if (!isTestFile(normalized)) continue;
+    if (!isTestFile(normalized, change)) continue;
     if (change.status === "D") {
       findings.push(makeFinding(
         "test_weakening", normalized, "deleted_test_file", `deleted test file: ${normalized}`, "error",
@@ -1066,22 +1066,34 @@ function firstChangedLine(change: FileChange, side?: Side): number | undefined {
   return change.additions[0]?.newLine ?? change.deletions[0]?.oldLine;
 }
 
-function isTestFile(file: string): boolean {
+function isTestFile(file: string, change?: FileChange): boolean {
   const normalized = normalizePath(file).toLowerCase();
   const basename = normalized.slice(normalized.lastIndexOf("/") + 1);
-  const extension = /\.(?:js|jsx|ts|tsx|mjs|cjs|mts|cts|py|go|java|kt)$/.test(normalized);
+  const extension = /\.(?:js|jsx|ts|tsx|mjs|cjs|mts|cts|py|go|java|kt|cs|rs)$/.test(normalized);
   if (!extension) return false;
-  return /(?:^|\/)(?:__tests__|tests?)(?:\/|$)/.test(normalized) ||
+  if (/(?:^|\/)(?:__tests__|tests?)(?:\/|$)/.test(normalized) ||
     /\.(?:test|spec)\.(?:js|jsx|ts|tsx|mjs|cjs|mts|cts)$/.test(basename) ||
     /^test_.+\.py$/.test(basename) ||
     /^.+_test\.py$/.test(basename) ||
     /_test\.go$/.test(basename) ||
-    /(?:test.*|.*test.*)\.(?:java|kt)$/i.test(basename);
+    /(?:test.*|.*test.*)\.(?:java|kt|cs)$/i.test(basename) ||
+    /(?:^|_)tests?\.rs$/.test(basename)) {
+    return true;
+  }
+  if (normalized.endsWith(".rs") && change) {
+    const sample = [
+      change.afterContent ?? "",
+      ...change.additions.map((l) => l.text),
+      ...change.deletions.map((l) => l.text)
+    ].join("\n");
+    return /#\[\s*(?:cfg\s*\(\s*test\s*\)|(?:tokio::)?test|ignore)\b|\bassert_(?:eq|ne)!\s*\(/.test(sample);
+  }
+  return false;
 }
 
 function isImplementationFile(file: string): boolean {
   const normalized = normalizePath(file).toLowerCase();
-  if (!/\.(?:js|jsx|ts|tsx|mjs|cjs|mts|cts|py|go|java|kt)$/.test(normalized) || isTestFile(normalized)) return false;
+  if (!/\.(?:js|jsx|ts|tsx|mjs|cjs|mts|cts|py|go|java|kt|cs|rs)$/.test(normalized) || isTestFile(normalized)) return false;
   if (normalized.split("/").some((part) => ["test", "tests", "__tests__", "node_modules", "dist", "coverage"].includes(part))) return false;
   return true;
 }

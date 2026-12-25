@@ -1,0 +1,47 @@
+name: Release VSIX
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck & Bundle
+        run: npm run compile
+
+      - name: Run test suite
+        run: npm test
+
+      - name: Package offline-safe VSIX
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          OUT="intent-contract-${TAG}.vsix"
+          npx vsce package --allow-missing-repository --out "$OUT"
+          sha256sum "$OUT" > "${OUT}.sha256"
+          echo "VSIX_FILE=$OUT" >> "$GITHUB_ENV"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            ${{ env.VSIX_FILE }}
+            ${{ env.VSIX_FILE }}.sha256
+          generate_release_notes: true

@@ -19,6 +19,9 @@ import { detectFindingsForWorkspace } from "../detectors";
 import { readWaiversForContract } from "../state/waivers";
 import { readSession } from "../state/session";
 import { generateComplianceReport } from "../state/report";
+import { verifySignedReceiptFile, writeSignedReceipt } from "../state/signedReceipt";
+import { appendHistoryEntry, readHistoryEntries, summarizeHistory } from "../state/history";
+import { policyTreeHash as sessionPolicyTreeHash } from "../runtime/contracts";
 import { installPreCommitHook, installPrePushHook } from "../config/agentConfig";
 import { formatFindingsAsSarif } from "./sarif";
 import type { Finding } from "../detectors/types";
@@ -63,6 +66,18 @@ export async function runCli(argv: string[], workingDirectory = process.cwd()): 
       const options = parseCheckOptions(filtered.slice(1));
       const result = await engine.check(root, options);
       writeCheckResult(result.findings, result.errorCount, result.warningCount, result.passed, options.format);
+      if (process.env.INTENT_CONTRACT_HISTORY === "1") {
+        await appendHistoryEntry(root, {
+          timestamp: new Date().toISOString(),
+          contractName: result.contract.name,
+          errorCount: result.errorCount,
+          warningCount: result.warningCount,
+          waiverCount: result.waivers.size,
+          archViolationCount: result.architectureAnalysis.violations.length,
+          frozenDebtCount: result.architectureAnalysis.frozenViolations?.length ?? 0,
+          totalMs: result.timings.totalMs
+        }).catch(() => {});
+      }
 
       if (process.env.GITHUB_STEP_SUMMARY) {
         try {
@@ -79,8 +94,33 @@ export async function runCli(argv: string[], workingDirectory = process.cwd()): 
 
       return result.passed ? 0 : 1;
     }
+    if (command === "history") {
+      const entries = await readHistoryEntries(root, 50);
+      const summary = summarizeHistory(entries);
+      if (filtered.includes("--format") && filtered[filtered.indexOf("--format") + 1] === "json") {
+        process.stdout.write(JSON.stringify({ summary, entries }, null, 2) + "\n");
+      } else {
+        process.stdout.write(
+          `Drift History (${summary.count} check(s)): avgErrors=${summary.avgErrors}, avgWarnings=${summary.avgWarnings}, ` +
+          `totalWaivers=${summary.totalWaiversSeen}, latestArchDebt=${summary.latestArchDebt}\n`
+        );
+      }
+      return 0;
+    }
     if (command === "report") {
       const options = parseReportOptions(filtered.slice(1));
+      if (options.verify) {
+        const verified = await verifySignedReceiptFile(
+          path.resolve(workspace, options.verify),
+          options.publicKey ? path.resolve(workspace, options.publicKey) : undefined
+        );
+        if (verified.valid) {
+          process.stdout.write(`Audit receipt signature VERIFIED (sha256=${verified.payloadSha256}).\n`);
+          return 0;
+        }
+        process.stderr.write(`Audit receipt verification FAILED: ${verified.reason ?? "unknown error"}\n`);
+        return 1;
+      }
       const outputPath = options.output ? path.resolve(workspace, options.output) : undefined;
       const badgePath = options.badge ? path.resolve(workspace, options.badge) : undefined;
       const prCommentPath = options.prComment ? path.resolve(workspace, options.prComment) : undefined;
@@ -109,6 +149,24 @@ export async function runCli(argv: string[], workingDirectory = process.cwd()): 
       if (outputPath) {
         await fs.mkdir(path.dirname(outputPath), { recursive: true });
         await fs.copyFile(generatedPath, outputPath);
+      }
+
+      if (options.signKey) {
+        const targetMd = outputPath ?? generatedPath;
+        const activeErrs = allFindings.filter((f) => f.severity === "error" && !waivers.has(f.id)).length;
+        const activeWarns = allFindings.filter((f) => f.severity === "warning" && !waivers.has(f.id)).length;
+        const receiptPath = await writeSignedReceipt(targetMd, {
+          schemaVersion: 1,
+          generatedAt: new Date().toISOString(),
+          contractName: summary.contract.name,
+          policyTreeHash: sessionPolicyTreeHash(session),
+          baselineTreeHash: session.baselineTreeHash,
+          errorCount: activeErrs,
+          warningCount: activeWarns,
+          waiverCount: waivers.size,
+          passed: activeErrs === 0
+        }, path.resolve(workspace, options.signKey));
+        process.stdout.write(`Signed audit receipt generated: ${receiptPath}\n`);
       }
 
       const stepSummaryFile = process.env.GITHUB_STEP_SUMMARY;
@@ -327,6 +385,9 @@ interface ReportCliOptions {
   output?: string;
   badge?: string;
   prComment?: string;
+  signKey?: string;
+  verify?: string;
+  publicKey?: string;
 }
 
 function parseReportOptions(args: string[]): ReportCliOptions {
@@ -339,6 +400,12 @@ function parseReportOptions(args: string[]): ReportCliOptions {
       options.badge = requireValue(args, ++index, "--badge");
     } else if (arg === "--pr-comment") {
       options.prComment = requireValue(args, ++index, "--pr-comment");
+    } else if (arg === "--sign-key") {
+      options.signKey = requireValue(args, ++index, "--sign-key");
+    } else if (arg === "--verify") {
+      options.verify = requireValue(args, ++index, "--verify");
+    } else if (arg === "--public-key") {
+      options.publicKey = requireValue(args, ++index, "--public-key");
     } else if (arg === "--help" || arg === "-h") {
       writeUsage();
       return options;
@@ -461,7 +528,9 @@ function writeUsage(): void {
     "  intent-contract check [--base <git-ref>] [--contract <path>] [--format text|json|github|sarif] [--index | --revision <commit>]\n" +
     "  intent-contract audit [--policy <path>] [--save-baseline <path>] [--format text|json|sarif]\n" +
     "  intent-contract arch init [--format mermaid|drawio] [--depth <n>] [--output <path>]\n" +
-    "  intent-contract report [--output <path>] [--badge <path>] [--pr-comment <path>]\n" +
+    "  intent-contract report [--output <path>] [--badge <path>] [--pr-comment <path>] [--sign-key <ed25519.pem>]\n" +
+    "  intent-contract report --verify <receipt.json> [--public-key <pub.pem>]\n" +
+    "  intent-contract history [--format text|json]\n" +
     "  intent-contract verify-tests --baseline <report> --current <report> [--min-coverage <pct>] [--format text|json]\n" +
     "  intent-contract test-policy [<fixture>] [--format text|json]\n" +
     "  intent-contract check-path <file> [--format json]\n" +

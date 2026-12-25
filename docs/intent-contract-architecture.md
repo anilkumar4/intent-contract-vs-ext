@@ -390,10 +390,30 @@ sequenceDiagram
 intent-contract start <contract-name> [--force]
 
 # Check active contract or verify against a Git ref without a session
-intent-contract check [--base <ref>] [--contract <path>] [--index | --revision <sha>] [--format text|json|github]
+intent-contract check [--base <ref>] [--contract <path>] [--index | --revision <sha>] [--format text|json|github|sarif]
 
-# Generate AI safety compliance certificate (automatically attaches to GITHUB_STEP_SUMMARY in CI)
-intent-contract report [--output <path>]
+# Pre-edit advisory path check (used by Claude Code PreToolUse hook)
+intent-contract check-path <file> [--format json]
+
+# Full-repo architecture audit & debt ratchet
+intent-contract audit [--policy .intent/policy.yaml] [--save-baseline .intent/arch-debt.json] [--format text|json|sarif]
+
+# Reverse architecture diagram generator (Mermaid or Draw.io)
+intent-contract arch init [--format mermaid|drawio] [--depth 2] [--output docs/architecture.mmd]
+
+# Test/coverage delta gate (LCOV, Cobertura, JUnit, Vitest/Jest JSON) & policy self-testing
+intent-contract verify-tests --baseline <report> --current <report> [--min-coverage <pct>] [--format text|json]
+intent-contract test-policy [.intent/policy.test.yaml] [--format text|json]
+
+# Baseline checkpoints
+intent-contract checkpoint <save|list|rollback> [name]
+
+# Generate AI safety compliance certificate (optional Ed25519 signed receipt)
+intent-contract report [--output <path>] [--sign-key <ed25519.pem>]
+intent-contract report --verify <receipt.json> [--public-key <pub.pem>]
+
+# Inspect optional local drift history (.intent/history.jsonl)
+intent-contract history [--format text|json]
 
 # Revert a file back to its captured baseline
 intent-contract revert <file-path>
@@ -458,3 +478,16 @@ jobs:
 | **Architecture** | Codebases drift into spaghetti dependencies over time. | Validated in real-time against visual architecture diagrams. |
 | **Git Safety** | Unfinished or out-of-scope work is pushed to remote. | `pre-commit` and `pre-push` hooks block violations at the source. |
 | **Remediation** | Manual human review and debugging of diffs. | Structured Markdown remediation ready for one-click prompt injection. |
+
+---
+
+## 12. `v1.0.0` Modular Additions (Phases 0–5)
+
+| Area | Key Modules | Capabilities |
+| --- | --- | --- |
+| **Core Engine** | `src/core/engine.ts`, `src/core/sessionManager.ts` | Multi-root `ContractEngine` shared by VS Code, CLI, MCP, and Git hooks; batched `git cat-file --batch` & `git update-index -z --index-info`; binary `DIRC` v2/v3 selective racy invalidation (`src/git/indexReader.ts`). |
+| **3-Tier Policy Engine** | `src/contract/merger.ts`, `src/contract/schema.ts` | Monotonic merge of Tier 1 (`.intent/policy.yaml`), Tier 2 (`.intent/qa.yaml`), and Tier 3 task contracts; rejects downstream weakening. |
+| **Architecture & Debt** | `src/architecture/graphAnalysis.ts`, `src/architecture/generator.ts` | Tarjan SCC cycles, BFS transitive `forbid_edges`, `public_api_only`, `max_fan_out`, stale edges, `.intent/arch-debt.json` ratchet, and deterministic Mermaid/Draw.io generation. |
+| **AST & Multi-Lang QA** | `src/ast/adapter.ts`, `src/ast/tsAdapter.ts`, `src/ast/tsSymbols.ts`, `src/ast/multiLangAdapter.ts`, `src/ast/treeSitterAdapter.ts`, `src/detectors/testIntegrityV2.ts`, `src/qa/*` | TS Compiler API AST adapter, surgical `Restore Symbol`, zero-bloat Python/Go/Java/Kotlin/C#/Rust parity, optional local `web-tree-sitter` `.wasm` loader, Anti-Faking-Green v2, report delta gate, and `test-policy`. |
+| **Enterprise & Cockpit** | `src/state/signedReceipt.ts`, `src/state/history.ts`, `src/cli/sarif.ts`, `src/ui/sidebarViews.ts`, `src/ui/fileDecorations.ts`, `src/ui/gutterDecorations.ts`, `src/ui/hoverProvider.ts`, `src/ui/chatIntegration.ts` | Ed25519 signed audit receipts, optional JSONL drift history, SARIF 2.1.0, 4-view sidebar, Explorer badges, inline gutter bars, `@intent` chat participant / LM tools, and `PreToolUse` hooks. |
+| **Offline-Safe Release** | `.github/workflows/release.yml`, `docs/remote-ssh-troubleshooting.md`, `esbuild.mjs` | Shared lazy-loaded `dist/typescript.js` chunk, tag-triggered GitHub Releases with SHA-256 checksums, zero external SVG badges, and Remote-SSH diagnostics guide. |

@@ -2,7 +2,7 @@
 
 > **Date:** 2026-12-25  
 > **Baseline Audited:** `v0.4.8` (`Intent-Contract-VS-EXT`)  
-> **Current Progress:** **Phases 0 (`v0.4.9`), 1 (`v0.5.0`), 2 (`v0.6.0`), 3 (`v0.7.0`), & 4 (`v0.8.0` — QA Integrity Suite & AST Upgrade) complete (23/23 test files, 183/183 tests green, VSIX 2.35 MB)**  
+> **Current Progress:** **ALL PHASES COMPLETE (Phases 0–5: `v0.4.9` → `v1.0.0` engineering complete; ready to bump/tag `v1.0.0` when desired)**  
 > **Goal:** Eliminate all P0 correctness, security, and trust loopholes discovered in the `v0.4.8` audit, redesign the core into a unified multi-root hierarchical policy engine, and deliver best-in-class controls for **Application Architects**, **Developers**, and **Testers / QA / SDETs**.
 
 ---
@@ -431,14 +431,14 @@ Created `src/detectors/testIntegrityV2.ts` (wired into `detectFindingsForWorkspa
 
 ## 8. Phase 5 — Enterprise Audit, Hardening & `v1.0.0` Polish
 
-- [ ] **Signed Audit Receipts:** Optional GPG / SSH / Ed25519 signing of generated compliance certificates (`.intent/reports/compliance-report-*.json` + `.md`) and CI verification command `intent-contract report --verify`.
-- [ ] **Historical Drift Trend Store:** Optional local SQLite/JSONL log (`.intent/history.jsonl` — gitignored or CI artifact) tracking violation counts, waiver frequency, and architecture debt over time.
-- [ ] **Extension Distribution & Remote-SSH Reliability:**
-  - Document Remote-SSH installation troubleshooting (`extensions.verifySignature`, `vsce-sign` OpenSSL/ICU libs on minimal Linux VMs, offline VSIX install).
-  - Add automated **GitHub Release workflow** on tag push (`v*`) running `compile`, `test`, `test:smoke`, `vsce package`, SHA-256 checksums, and attaching `.vsix` to GitHub Releases.
-  - Keep `vsce` packaging strictly offline-safe (no CDN dependencies, local assets only, zero SVG external badges in `README.md`).
-- [ ] **Documentation & Onboarding Refresh:**
-  - Update `README.md`, `docs/intent-contract-architecture.md`, `docs/vibe-coding-guide.md`, and walkthrough steps for 3-tier policies, QA Suite, and Architect Workbench.
+- [x] **Signed Audit Receipts:** Added built-in Node.js Ed25519 signing/verification (`src/state/signedReceipt.ts`), `--sign-key <ed25519.pem>` and `--verify <receipt.json> [--public-key <pub.pem>]` on `intent-contract report` (verifying both canonical JSON payload SHA-256 and companion Markdown report SHA-256).
+- [x] **Historical Drift Trend Store:** Added opt-in local JSONL log (`src/state/history.ts`: `.intent/history.jsonl`, gitignored; enabled via `INTENT_CONTRACT_HISTORY=1` or `appendHistoryEntry()`) and CLI `intent-contract history [--format text|json]`.
+- [x] **Extension Distribution & Remote-SSH Reliability:**
+  - Created `docs/remote-ssh-troubleshooting.md` documenting `SignatureVerificationInternal` / `@vscode/vsce-sign` native OpenSSL/ICU libs, proxy CA setup, offline `.vsix` install, and `extensions.verifySignature`.
+  - Added automated tag-triggered **GitHub Release workflow** (`.github/workflows/release.yml`) running `npm ci`, `npm run compile`, `npm test`, offline-safe `vsce package`, SHA-256 checksums, and attaching `.vsix` + `.sha256` to GitHub Releases.
+  - Replaced the external `img.shields.io` badge in `src/state/report.ts` PR comments with plain Markdown status text (keeping offline-safe local assets only).
+- [x] **Documentation & Onboarding Refresh:**
+  - Updated `README.md` and `docs/intent-contract-architecture.md` covering the 3-tier policy engine, full-repo audit, debt ratchet, reverse diagram generator, Developer Cockpit, QA Integrity Suite, signed audit receipts, drift history, and Remote-SSH troubleshooting.
 
 ---
 

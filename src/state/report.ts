@@ -56,7 +56,7 @@ export function generatePrCommentMarkdown(ctx: ReportContext): string {
 
   return `## 🛡️ Intent Contract CI Report: ${isCompliant ? "✅ PASSED" : "❌ FAILED"}
 
-[![Intent Contract: ${isCompliant ? "passing" : "failing"}](https://img.shields.io/badge/Intent%20Contract-${isCompliant ? "passing-success" : "failing-critical"}.svg)](#)
+**Status:** ${isCompliant ? "passing" : "failing"}
 
 - **Contract**: \`${ctx.contract.name}\` — *${escapeMd(ctx.contract.intent)}*
 - **Modified Files**: \`${ctx.changes.length}\`

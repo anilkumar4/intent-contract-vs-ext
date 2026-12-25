@@ -65,7 +65,12 @@ The extension host must support the VS Code `extensionHost` debug configuration.
 - **Visual Contract Builder**: Creates task contracts interactively via a form webview without hand-editing YAML, including workspace folder discovery and active editor symbol extraction.
 - **Interactive Quick-Fix CodeActions**: Hover over squiggles or press `Ctrl+.` / `Cmd+.` (💡) on diagnostics to instantly add files to scope, revert changes back to baseline, or add functions to `scope.modify_symbols`.
 - **Interactive Status Bar HUD**: Click the `$(shield)` item in the status bar to launch a command HUD for quick session controls, dashboard navigation, reports, and contract switching.
-- **Session Compliance Report**: Exports an enterprise-grade AI safety audit certificate in `.intent/reports/compliance-report-<timestamp>.md` with a 5-dimension scorecard, modified files ledger, and cryptographic Git audit seal.
+- **Session Compliance Report & Signed Audit Receipts**: Exports an AI safety audit certificate in `.intent/reports/compliance-report-<timestamp>.md` with a 5-dimension scorecard, modified files ledger, baseline Git tree integrity reference, and optional Ed25519 signed JSON receipt (`--sign-key` / `--verify`).
+- **3-Tier Monotonic Policy Engine**: Layer Tier 1 (`.intent/policy.yaml` — Architect), Tier 2 (`.intent/qa.yaml` — QA/Tester), and Tier 3 (`.intent/*.yaml` — Developer task contract). Downstream tiers can only tighten rules, never loosen them.
+- **Full-Repo Architecture Audit & Brownfield Debt Ratchet**: Run `intent-contract audit` across all tracked files for layer violations, transitive forbidden edges, Tarjan SCC cycles, public-API bypasses, fan-out limits, and stale diagram edges. Freeze legacy debt in `.intent/arch-debt.json`.
+- **Reverse Architecture Diagram Generator**: Run `intent-contract arch init` (or **Generate Architecture Diagram from Code**) to emit Mermaid `.mmd` or Draw.io `.drawio` diagrams deterministically from real imports (JS/TS, Python, Go, Java, Kotlin, C#, Rust).
+- **Developer Cockpit**: 4-view sidebar (**Active Session & Scope**, **Findings** with file/severity/detector/persona grouping & filtering, **Waivers & Debt**, **Architecture & QA Pulse**), Explorer badges (`RO`, `RO!`, `MOD`, `OUT`, `HR`), inline gutter bars, surgical **Revert Hunk** & AST-level **Restore Symbol**, baseline **Checkpoints**, **SCM Pre-Commit Check**, **PR Contract Summary**, **Visual Builder v2** (Preset Gallery, Auto-Scope, Impact Preview), **Architecture Inspector v2** (DSM, Cycles, Stale Edges, Debt Burn-Down), **Mission Control v2** (trend sparkline, **QA Integrity Panel**), and runtime feature-detected **`@intent` Chat Participant** / LM tools.
+- **Multi-Language QA Integrity Suite**: Zero-dependency support for JS/TS (TypeScript Compiler API), Python, Go, Java, Kotlin, C#, and Rust — plus optional local `web-tree-sitter` `.wasm` grammar loading via `intentContract.treeSitterWasmDir`. Catches runner sabotage, lowered coverage thresholds, conditional assertions, swallowed exceptions, unawaited async assertions, SUT mocking, flaky-masking inflation, assertion dilution, and import-scoped expected-value edits.
 - **Ambient In-Editor CodeLens**: Shows non-intrusive status indicators at line 1 of files during active sessions (`🛡️ Intent: In-Scope`, `🔒 Intent: Read-Only`, `⚠️ Intent: Out of Scope`) with 1-click quick actions.
 - **In-Editor Scope Helpers**: Right-click context actions (`Add Symbol to Active Scope`, `Add File to Active Scope`, `Mark File as Read-Only`) with live Git baseline synchronization.
 - **Dynamic Agent Prompt Hot-Sync**: Automatically injects active contract constraints into Cursor, Claude Code, GitHub Copilot, and Google Antigravity rule files during active sessions.
@@ -89,10 +94,18 @@ The Explorer view groups findings by file, provides diff/revert/waive actions, a
 The build produces `dist/cli.js` and `dist/mcp-server.js` alongside the VS Code extension bundle. The CLI does not require an active extension session when a Git base and contract are supplied. Run from the repository root:
 
     node dist/cli.js start default [--force]
-    node dist/cli.js check [--base origin/main] [--contract .intent/default.yaml] [--format text|json|github]
+    node dist/cli.js check [--base origin/main] [--contract .intent/default.yaml] [--format text|json|github|sarif]
     node dist/cli.js check --index
     node dist/cli.js check --revision <local-commit-sha>
-    node dist/cli.js report [--output <path>] [--badge <path>] [--pr-comment <path>]
+    node dist/cli.js check-path <file> [--format json]
+    node dist/cli.js audit [--policy .intent/policy.yaml] [--save-baseline .intent/arch-debt.json] [--format text|json|sarif]
+    node dist/cli.js arch init [--format mermaid|drawio] [--depth 2] [--output docs/architecture.mmd]
+    node dist/cli.js verify-tests --baseline <report> --current <report> [--min-coverage <pct>] [--format text|json]
+    node dist/cli.js test-policy [.intent/policy.test.yaml] [--format text|json]
+    node dist/cli.js checkpoint <save|list|rollback> [name]
+    node dist/cli.js report [--output <path>] [--badge <path>] [--pr-comment <path>] [--sign-key <ed25519.pem>]
+    node dist/cli.js report --verify <receipt.json> [--public-key <pub.pem>]
+    node dist/cli.js history [--format text|json]
     node dist/cli.js revert src/example.ts
     node dist/cli.js hook install
     node dist/cli.js guide
@@ -118,6 +131,7 @@ Test weakening, tautological-test detection, and symbol-level scope are included
 
 See [the editable Draw.io architecture diagram](https://github.com/anilkumar4/intent-contract-vs-ext/blob/master/docs/intent-contract-architecture.drawio) and [the detailed architecture guide](https://github.com/anilkumar4/intent-contract-vs-ext/blob/master/docs/intent-contract-architecture.md) for module responsibilities, baseline and verification flows, architecture parsing, import resolution, and the extension/CLI/MCP integration.
 
-## Issue Triage & Contributing
+## Remote-SSH & Issue Triage
 
-If you encounter an issue or wish to contribute, please refer to the [Issue Investigation & Debugging Guide](docs/how-to-investigate-issues.md) for standard diagnostic checklists, headless CLI reproduction commands, and Git baseline verification steps.
+- **Remote-SSH / Offline VSIX Install**: See [Remote-SSH & Offline VSIX Troubleshooting](docs/remote-ssh-troubleshooting.md) if VS Code Server reports `SignatureVerificationInternal` / `@vscode/vsce-sign` errors on minimal Linux VMs.
+- **Issue Triage & Contributing**: Refer to the [Issue Investigation & Debugging Guide](docs/how-to-investigate-issues.md) for diagnostic checklists, headless CLI reproduction commands, and Git baseline verification steps.
