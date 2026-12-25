@@ -121,11 +121,11 @@ When a contract is started (`intentContract.start` or `intent-contract start <na
 - **Baseline Policy Reading**: When running checks, the active contract (`.intent/<name>.yaml`) and referenced architecture diagrams are read from the effective policy tree using `git cat-file blob`. Newly created sessions use the captured baseline as that policy tree; legacy sessions pin a distinct original policy tree with `originalBaselineRef` so Git garbage collection cannot remove it.
 - **Explicit Re-baselining**: A second `start` is rejected while a session is active. The user must stop the current session or pass `--force` to intentionally capture a replacement baseline; old baseline references are released only after the new session has been saved.
 
-### 4.3. Parallelized Diffing with Zero Overhead
+### 4.3. Batched Diffing & Selective Racy-Git Fast Mode
 When code changes occur:
-1. `createWorkingTreeSnapshot(root, scope.read_only)` captures the current working tree into another lightweight temporary tree, including ignored files matched by read-only policy.
+1. `createWorkingTreeSnapshot(root, scope.read_only, { mode })` captures the current working tree into a lightweight temporary tree, including ignored files matched by read-only policy. `strict` mode (default for CLI, MCP, hooks, and manual checks) guarantees a fresh full check; `fast` mode (used by the VS Code watch loop and `INTENT_CONTRACT_SNAPSHOT_MODE=fast`) reuses the stat cache via binary `DIRC` v2/v3 selective racy-entry invalidation (`src/git/indexReader.ts`), keeping checks near `~2.0 s` even on `10,000`-file synthetic repos.
 2. `diffTrees(root, baselineTreeHash, currentTreeHash)` runs `git diff-tree -r -M -z --name-status` and `git diff -M -U3`.
-3. Before and after file contents are read concurrently via `Promise.all` using `git cat-file blob <tree>:<path>`, capping buffer sizes at 2 MB to prevent memory spikes while eliminating serialized process spawn bottlenecks.
+3. Before and after file contents are fetched in a single batched `git cat-file --batch` subprocess via `readBlobsBatch()` (`src/git/cli.ts`), capping individual blobs at `2 MB` to avoid memory spikes and per-file process spawns.
 
 ### 4.4. Byte-Exact Baseline Reversion
 When a file is reverted via the VS Code UI, CLI (`intent-contract revert <file>`), or MCP (`revert_out_of_scope_files`):
@@ -264,10 +264,11 @@ sequenceDiagram
 - **Disabled Tests**:
   - Flags `it.skip`, `xit`, `it.todo`, `it.only`, Python `@pytest.mark.skip`, Go `t.Skip()`, and JUnit/Kotest `@Disabled`.
   - Flags test runner config exclusions (`vitest exclude`, `jest testPathIgnorePatterns`).
+- **Multi-Language Test Integrity**: Supports JS/TS (TypeScript Compiler API), Python, Go, Java, Kotlin, C#, and Rust (plus optional local `web-tree-sitter` `.wasm` grammars via `intentContract.treeSitterWasmDir`), and pairs with `src/detectors/testIntegrityV2.ts` for Anti-Faking-Green v2 checks.
 - **Tautological & Self-Mocking Tests**:
   - Flags tests that assert trivially true conditions (`expect(true).toBe(true)`).
   - Flags tests asserting against their own mock return values.
-  - Flags assertion-free tests in JavaScript, TypeScript, and Python.
+  - Flags assertion-free tests across supported languages.
 
 ### 6.5. Architecture Drift (`src/detectors/architectureDrift.ts`)
 - Triggered when `architecture_drift` is in `forbid`.
@@ -279,7 +280,7 @@ sequenceDiagram
   - **TypeScript / JavaScript**: Resolves static, dynamic, require, and `tsconfig` path aliases (`@app/*`).
   - **Python**: Resolves relative imports and *src-layout* package roots.
   - **Go**: Resolves package imports under the module root, including aliased and blank imports (`import _ "..."`).
-  - **JVM / .NET**: Resolves Java, C#, and Kotlin namespace packages.
+  - **JVM / .NET / Rust**: Resolves Java, Kotlin, C#, and Rust module/crate imports.
 - Cross-node imports that do not have a corresponding directed arrow in the diagram produce an immediate error with exact source line and permitted outgoing connections.
 
 ---
@@ -367,8 +368,8 @@ sequenceDiagram
 ## 9. Tamper-Evident Waivers & Policy Integrity
 
 ### 9.1. Waiver Integrity
-- Waivers live in `.intent/waivers.json`.
-- Each waiver record binds to the deterministic finding ID (hash of detector, file, rule, and diff evidence):
+- Waivers live in `.intent/waivers.json` (or team-reviewed PR waiver files in `.intent/waivers/*.yaml`).
+- Each waiver record binds to the deterministic stable finding ID (hash of `[detector, normalizedFile, rule, anchor]`, with `evidenceHash` tracked separately and `legacyId` kept for backward compatibility):
   ```json
   {
     "id": "5d75480e6ec686340f9a3cff",
@@ -376,8 +377,8 @@ sequenceDiagram
     "timestamp": "2026-10-28T10:00:00.000Z"
   }
   ```
-- **Evidence Re-Opening**: If an agent makes further edits to a waived file, the diff evidence changes, recalculating a new finding ID and automatically re-opening the finding.
-- **Strict Validation**: Waivers with empty reasons, whitespace, or invalid timestamps are rejected.
+- **TTL, Approver & `CODEOWNERS` Policy**: Optional `exceptions` policy rules enforce maximum TTL, required approvers, and `CODEOWNERS` checks consistently across CLI receipts, reports, PR summaries, violations, status menu, dashboard, tree view, actions, and multi-root switches via `filterActiveFindings(..., contract, codeowners)`.
+- **Strict Validation**: Waivers with empty reasons, whitespace, expired TTLs, or invalid timestamps are rejected.
 - **Schema Gating**: If the contract specifies `allow_exceptions: false`, the runtime ignores all waivers, preventing unauthorized approvals.
 
 ---
@@ -408,8 +409,8 @@ intent-contract test-policy [.intent/policy.test.yaml] [--format text|json]
 # Baseline checkpoints
 intent-contract checkpoint <save|list|rollback> [name]
 
-# Generate AI safety compliance certificate (optional Ed25519 signed receipt)
-intent-contract report [--output <path>] [--sign-key <ed25519.pem>]
+# Generate AI safety compliance certificate (optional badge, PR comment, and Ed25519 signed receipt)
+intent-contract report [--output <path>] [--badge <path>] [--pr-comment <path>] [--sign-key <ed25519.pem>]
 intent-contract report --verify <receipt.json> [--public-key <pub.pem>]
 
 # Inspect optional local drift history (.intent/history.jsonl)
@@ -426,6 +427,9 @@ intent-contract guide
 
 # Stop the active contract session
 intent-contract stop
+
+# Run any command against a specific repository path
+intent-contract --workspace <repo-path> <command>
 ```
 
 ### GitHub Actions CI Workflow Example
@@ -481,13 +485,15 @@ jobs:
 
 ---
 
-## 12. `v1.0.0` Modular Additions (Phases 0–5)
+## 12. `v1.0.x` Modular Additions (Phases 0–5 & Post-Release Refactor)
 
 | Area | Key Modules | Capabilities |
 | --- | --- | --- |
+| **Extension Entrypoint** | `src/extension.ts`, `src/extension/helpers.ts`, `src/extension/commands.ts`, `src/extension/sessionController.ts` | Slimmed `src/extension.ts` from `1,115` to `109` lines with zero circular imports, `32/32` `package.json` commands (+ internal `statusClick`), and multi-root `CODEOWNERS` cache refresh on workspace switches. |
 | **Core Engine** | `src/core/engine.ts`, `src/core/sessionManager.ts` | Multi-root `ContractEngine` shared by VS Code, CLI, MCP, and Git hooks; batched `git cat-file --batch` & `git update-index -z --index-info`; binary `DIRC` v2/v3 selective racy invalidation (`src/git/indexReader.ts`). |
 | **3-Tier Policy Engine** | `src/contract/merger.ts`, `src/contract/schema.ts` | Monotonic merge of Tier 1 (`.intent/policy.yaml`), Tier 2 (`.intent/qa.yaml`), and Tier 3 task contracts; rejects downstream weakening. |
 | **Architecture & Debt** | `src/architecture/graphAnalysis.ts`, `src/architecture/generator.ts` | Tarjan SCC cycles, BFS transitive `forbid_edges`, `public_api_only`, `max_fan_out`, stale edges, `.intent/arch-debt.json` ratchet, and deterministic Mermaid/Draw.io generation. |
 | **AST & Multi-Lang QA** | `src/ast/adapter.ts`, `src/ast/tsAdapter.ts`, `src/ast/tsSymbols.ts`, `src/ast/multiLangAdapter.ts`, `src/ast/treeSitterAdapter.ts`, `src/detectors/testIntegrityV2.ts`, `src/qa/*` | TS Compiler API AST adapter, surgical `Restore Symbol`, zero-bloat Python/Go/Java/Kotlin/C#/Rust parity, optional local `web-tree-sitter` `.wasm` loader, Anti-Faking-Green v2, report delta gate, and `test-policy`. |
 | **Enterprise & Cockpit** | `src/state/signedReceipt.ts`, `src/state/history.ts`, `src/cli/sarif.ts`, `src/ui/sidebarViews.ts`, `src/ui/fileDecorations.ts`, `src/ui/gutterDecorations.ts`, `src/ui/hoverProvider.ts`, `src/ui/chatIntegration.ts` | Ed25519 signed audit receipts, optional JSONL drift history, SARIF 2.1.0, 4-view sidebar, Explorer badges, inline gutter bars, `@intent` chat participant / LM tools, and `PreToolUse` hooks. |
+| **Waiver Parity & Scale** | `src/state/report.ts`, `src/state/violations.ts`, `test/ui/scopeHelpers.test.ts`, `scripts/bench.mjs` | Unified `filterActiveFindings(..., contract, codeowners)` across all surfaces (`v1.0.1`), `scopeHelpers` rollback/guard unit tests, and batched `1k`/`3k`/`10k` synthetic benchmarks (`fast` mode ~`2.0 s` across `1k`–`10k` files). |
 | **Offline-Safe Release** | `.github/workflows/release.yml`, `docs/remote-ssh-troubleshooting.md`, `esbuild.mjs` | Shared lazy-loaded `dist/typescript.js` chunk, tag-triggered GitHub Releases with SHA-256 checksums, zero external SVG badges, and Remote-SSH diagnostics guide. |

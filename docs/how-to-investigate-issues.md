@@ -10,10 +10,10 @@ When a user submits an issue via GitHub Issues, VS Code Command Palette (`Intent
 
 ### 1. 🔍 Check the Version
 - **Action**: Verify the version of Intent Contract the user is running.
-- **Why**: Many reported quirks or transient behaviors in earlier releases (such as `0.4.1`, `0.4.2`, or `0.4.3`) have already been resolved in subsequent releases (e.g., `0.4.4` and `0.4.5`).
+- **Why**: Many reported quirks or transient behaviors in earlier releases (`0.4.x`) have already been resolved in `v1.0.x` releases.
 - **Resolution**:
   - Ask the user to verify via the VS Code Extensions panel or status bar.
-  - If they are on an older version, ask them to upgrade to the latest marketplace release (`v0.4.5+`) and check if the issue persists.
+  - If they are on an older version, ask them to upgrade to the latest release (`v1.0.1+`) and check if the issue persists.
 
 ---
 
@@ -23,7 +23,7 @@ When a user submits an issue via GitHub Issues, VS Code Command Palette (`Intent
   - `scope.modify`: Are their file glob patterns matching the intended files? (Note: uses standard minimatch/picomatch syntax).
   - `scope.read_only`: Are any files unintentionally matched by read-only rules or wildcards (e.g. `src/shared/**`)?
   - `scope.modify_symbols`: For TypeScript/JavaScript files, are AST symbols (functions, methods, classes) correctly spelled?
-  - `forbid`: Check which active detectors are enabled (`test_weakening`, `dependencies`, `high_risk_files`, `architecture_drift`).
+  - `forbid`: Check which active detectors are enabled (`new_dependencies`, `test_weakening`, `high_risk_files`, `architecture_drift`, `api_breaking_changes`, `destructive_migrations`).
   - `allow_exceptions`: If waivers aren't suppressing findings, check whether `allow_exceptions: false` is configured (which intentionally disallows all waivers).
 
 ---
@@ -32,8 +32,8 @@ When a user submits an issue via GitHub Issues, VS Code Command Palette (`Intent
 - **Action**: Run the headless CLI in a clean reproduction repository or workspace to isolate whether the issue originates in the detector engine / Git snapshot logic or in the VS Code webview/diagnostic UI.
 - **Commands**:
   ```bash
-  # Check working tree against active baseline
-  npx intent-contract check --debug
+  # Check working tree against active baseline (structured JSON)
+  npx intent-contract check --format json
 
   # Check with explicit contract path
   npx intent-contract check --contract .intent/task.yaml
@@ -63,9 +63,9 @@ When a user submits an issue via GitHub Issues, VS Code Command Palette (`Intent
   # Check Git index and repository status
   git status --porcelain=v1 -z -uall
   ```
-- **Self-Healing Features (v0.4.5+)**:
+- **Self-Healing Features**:
   - `ensurePolicyBaselineRef`: Automatically validates and re-pins missing baseline references in Git before any check runs, protecting trees against `git gc`.
-  - Atomic Locks: Concurrency conflicts are automatically queued via `.git/intent-contract.lock` (with 120 retry attempts / ~6 seconds timeout and Windows `EBUSY`/`EPERM` resilience).
+  - Atomic Locks: Concurrency conflicts are serialized via `.git/intent-contract.lock` (configurable `INTENT_CONTRACT_LOCK_TIMEOUT_MS`, default `15s`, jittered exponential backoff `25ms -> 150ms`, and `{ pid, startedAt }` dead-PID stale lock recovery with Windows `EBUSY`/`EPERM` resilience).
   - Dead Session Recovery: If a baseline tree was purged by manual Git garbage collection, Intent Contract cleanly cleans up the dead session and provides actionable recovery guidance instead of crashing with exit code 2.
 
 ---
@@ -76,7 +76,7 @@ When a user submits an issue via GitHub Issues, VS Code Command Palette (`Intent
   # Typecheck TypeScript codebase
   npm run typecheck
 
-  # Run full Vitest suite (140+ unit & integration tests)
+  # Run full Vitest suite (25 test files, 190 tests)
   npm test
 
   # Run specific detector test file
@@ -101,9 +101,9 @@ When a user submits an issue via GitHub Issues, VS Code Command Palette (`Intent
 | :--- | :--- | :--- |
 | **False Positive Scope Warning** | Unmatched negative pattern or missing glob wildcard | Check path with `matchesPatterns(file, patterns)` in Vitest |
 | **False Test Weakening Error** | Net assertion count reduced or tolerance widened (`pytest.approx`) | Check `testWeakening.ts` matcher diffs |
-| **Architecture Drift Warning** | Cross-module import added not drawn in `.mmd` / `.drawio` | Run `intent-contract check --debug` to view node mappings |
+| **Architecture Drift Warning** | Cross-module import added not drawn in `.mmd` / `.drawio` | Run `intent-contract check --format json` to view node mappings |
 | **Git Commit / Push Blocked** | Active error findings exist in staged index or outgoing revision | Run `intent-contract check --index` or inspect VS Code diagnostics |
-| **Waiver Expired** | Waiver TTL has lapsed (`expires_at < now`) | Inspect `.intent/waivers.json` timestamps |
+| **Waiver Expired** | Waiver TTL has lapsed (`expires_at < now`) | Inspect `.intent/waivers.json` or `.intent/waivers/*.yaml` timestamps |
 | **Activity Bar Icon Distortion** | Theme color alpha-mask flattening | Verify `media/activitybar.svg` uses `currentColor` strokes |
 | **Windows Lock Error** | Another process holding Git index file | Verified handled by transient retry exponential backoff |
 

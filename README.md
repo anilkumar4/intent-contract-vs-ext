@@ -42,9 +42,9 @@ forbid:
 allow_exceptions: true
 ```
 
-Contracts are validated when loaded. Read-only paths are errors; other paths outside `scope.modify` are warnings. Phase 1 detects dependency additions or version changes and edits to high-risk CI, environment, Docker, Terraform, agent configuration, and lock files.
+Contracts are validated when loaded. Read-only paths are errors; other paths outside `scope.modify` are warnings. Intent Contract detects dependency additions or version changes and edits to high-risk CI, environment, Docker, Terraform, agent configuration, and lock files.
 
-When architecture_drift is enabled, directed arrows define permitted module dependencies. The contract and diagram are read from the policy baseline so a code change cannot approve itself by changing its rules or adding an arrow. Mermaid flowcharts and C4 blocks are supported in .mmd files and fenced blocks in Markdown; use README.md#architecture to select a heading section. Draw.io .drawio, .dio, and .drawio.svg files are also supported. JavaScript and TypeScript, Python, Go, Java, Kotlin, and C# imports are checked in modified, added, or renamed files, including existing imports in those changed files. Unmapped or unresolved internal paths produce warnings.
+When architecture_drift is enabled, directed arrows define permitted module dependencies. The contract and diagram are read from the policy baseline so a code change cannot approve itself by changing its rules or adding an arrow. Mermaid flowcharts and C4 blocks are supported in .mmd files and fenced blocks in Markdown; use README.md#architecture to select a heading section. Draw.io .drawio, .dio, and .drawio.svg files are also supported. JavaScript and TypeScript, Python, Go, Java, Kotlin, C#, and Rust imports are checked in modified, added, or renamed files, including existing imports in those changed files. Unmapped or unresolved internal paths produce warnings.
 
 ## Run the extension
 
@@ -65,7 +65,7 @@ The extension host must support the VS Code `extensionHost` debug configuration.
 - **Visual Contract Builder**: Creates task contracts interactively via a form webview without hand-editing YAML, including workspace folder discovery and active editor symbol extraction.
 - **Interactive Quick-Fix CodeActions**: Hover over squiggles or press `Ctrl+.` / `Cmd+.` (💡) on diagnostics to instantly add files to scope, revert changes back to baseline, or add functions to `scope.modify_symbols`.
 - **Interactive Status Bar HUD**: Click the `$(shield)` item in the status bar to launch a command HUD for quick session controls, dashboard navigation, reports, and contract switching.
-- **Session Compliance Report & Signed Audit Receipts**: Exports an AI safety audit certificate in `.intent/reports/compliance-report-<timestamp>.md` with a 5-dimension scorecard, modified files ledger, baseline Git tree integrity reference, and optional Ed25519 signed JSON receipt (`--sign-key` / `--verify`).
+- **Session Compliance Report & Signed Audit Receipts**: Exports an AI safety audit certificate in `.intent/reports/compliance-report-<timestamp>.md` with a scorecard (5 core dimensions plus optional Public API Stability and Database Migration Safety), modified files ledger, baseline Git tree integrity reference, and optional Ed25519 signed JSON receipt (`--sign-key` / `--verify`).
 - **3-Tier Monotonic Policy Engine**: Layer Tier 1 (`.intent/policy.yaml` — Architect), Tier 2 (`.intent/qa.yaml` — QA/Tester), and Tier 3 (`.intent/*.yaml` — Developer task contract). Downstream tiers can only tighten rules, never loosen them.
 - **Full-Repo Architecture Audit & Brownfield Debt Ratchet**: Run `intent-contract audit` across all tracked files for layer violations, transitive forbidden edges, Tarjan SCC cycles, public-API bypasses, fan-out limits, and stale diagram edges. Freeze legacy debt in `.intent/arch-debt.json`.
 - **Reverse Architecture Diagram Generator**: Run `intent-contract arch init` (or **Generate Architecture Diagram from Code**) to emit Mermaid `.mmd` or Draw.io `.drawio` diagrams deterministically from real imports (JS/TS, Python, Go, Java, Kotlin, C#, Rust).
@@ -87,7 +87,7 @@ The extension host must support the VS Code `extensionHost` debug configuration.
 - **Copy Violations For Agent**: Copies active findings as corrective instructions. `.intent/.violations.md` is also refreshed on each check.
 - **Stop Contract**: Ends the active session.
 
-The Explorer view groups findings by file, provides diff/revert/waive actions, and keeps waived findings in a separate group. Diagnostics appear at a changed line when available or at the start of a file for file-level findings.
+The **Intent Contract** sidebar groups findings by file, severity, detector, or persona, provides diff/revert/waive actions, and keeps waived findings in a separate group. Diagnostics appear at a changed line when available or at the start of a file for file-level findings.
 
 ## CLI and MCP
 
@@ -111,7 +111,7 @@ The build produces `dist/cli.js` and `dist/mcp-server.js` alongside the VS Code 
     node dist/cli.js guide
     node dist/cli.js stop
 
-The CLI reads the contract from the same policy tree it checks: the selected `--base`, the active session baseline, or `HEAD`. The contract path must exist in that tree. This keeps a change from weakening its own policy during a check. `check --index` verifies the staged Git index; `check --revision <sha>` verifies a local commit tree, as used by the pre-push hook. The check command returns exit code 1 when unwaived error findings exist. Formats are text, json, and GitHub Actions annotations.
+The CLI reads the contract from the same policy tree it checks: the selected `--base`, the active session baseline, or `HEAD`. The contract path must exist in that tree. This keeps a change from weakening its own policy during a check. `check --index` verifies the staged Git index; `check --revision <sha>` verifies a local commit tree, as used by the pre-push hook. The check command returns exit code 1 when unwaived error findings exist. Formats are `text`, `json`, GitHub Actions annotations (`github`), and SARIF (`sarif`).
 
 When running in GitHub Actions CI workflows, setting `$GITHUB_STEP_SUMMARY` automatically causes both `intent-contract check` and `intent-contract report` to render rich Markdown compliance scorecards and violation tables directly in the GitHub Actions run summary tab.
 

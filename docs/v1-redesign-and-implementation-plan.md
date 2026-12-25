@@ -2,7 +2,7 @@
 
 > **Date:** 2026-12-25  
 > **Baseline Audited:** `v0.4.8` (`Intent-Contract-VS-EXT`)  
-> **Current Progress:** **ALL PHASES COMPLETE (Phases 0–5: `v0.4.9` → `v1.0.0` engineering complete; ready to bump/tag `v1.0.0` when desired)**  
+> **Current Progress:** **100% COMPLETE (`v1.0.0` and `v1.0.1` released and tagged; `src/extension.ts` split to `109` lines and `3k`/`10k` synthetic benchmarks complete in `f5e13ac`)**  
 > **Goal:** Eliminate all P0 correctness, security, and trust loopholes discovered in the `v0.4.8` audit, redesign the core into a unified multi-root hierarchical policy engine, and deliver best-in-class controls for **Application Architects**, **Developers**, and **Testers / QA / SDETs**.
 
 ---

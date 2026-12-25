@@ -152,7 +152,7 @@ Intent Contract runs non-blocking verification on every keystroke and save (~600
 5. **Interactive Status Bar HUD**:
    Click the `$(shield)` item in the status bar to launch a command HUD for quick session controls, dashboard navigation, reports, and contract switching.
 6. **Session Compliance Reports**:
-   Run `Intent Contract: Export Session Compliance Report` to generate verified Markdown AI Safety certificates in `.intent/reports/compliance-report-<timestamp>.md` with a 5-dimension scorecard, modified files ledger, and cryptographic Git audit seal.
+   Run `Intent Contract: Export Session Compliance Report` to generate verified Markdown AI Safety certificates in `.intent/reports/compliance-report-<timestamp>.md` with a scorecard (5 core dimensions plus optional Public API Stability and Database Migration Safety), modified files ledger, and cryptographic Git audit seal.
 7. **Problems Panel & In-Editor Squiggles**:
    Violations appear as diagnostics at exact lines and columns. For example:
    - `[symbol_scope/symbol_not_allowed] Changed symbol "ratio" is not listed in scope.modify_symbols`
