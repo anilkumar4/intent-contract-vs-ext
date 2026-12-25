@@ -94,6 +94,8 @@ export const contractSchema = z.object({
   forbid: z.array(z.enum(FORBID_RULES)).default([]),
   ignore: z.array(z.string().trim().min(1)).optional(),
   severity_overrides: z.record(z.string().trim().min(1), z.enum(["error", "warning"])).optional(),
+  require_tests_for_changes: z.boolean().optional(),
+  requirements: z.array(z.string().trim().min(1)).optional(),
   allow_exceptions: z.boolean().default(false)
 }).strict().superRefine((contract, context) => {
   const isPolicyOrQa = contract.tier === "policy" || contract.tier === "qa";

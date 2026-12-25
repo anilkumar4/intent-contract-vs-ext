@@ -40,10 +40,9 @@ const tierThree = new Set([
 
 export function detectTestWeakening(changes: FileChange[]): Finding[] {
   const findings: Finding[] = [];
-  const implementationChanged = changes.some((change) => {
-    const candidate = change.newFile ?? change.file;
-    return isImplementationFile(candidate);
-  });
+  const changedImplFiles = changes
+    .map((change) => normalizePath(change.newFile ?? change.file))
+    .filter(isImplementationFile);
 
   for (const change of changes) {
     const file = change.status === "D" ? (change.oldFile ?? change.file) : (change.newFile ?? change.file);
@@ -170,7 +169,9 @@ export function detectTestWeakening(changes: FileChange[]): Finding[] {
         emitMatcherDowngrades(findings, normalized, hunk, oldAssertionsParsed, newAssertionsParsed);
         emitNegationFlips(findings, normalized, hunk, oldAssertionsParsed, newAssertionsParsed);
         emitToleranceWidening(findings, normalized, hunk, oldAssertionsParsed, newAssertionsParsed);
-        if (implementationChanged) emitExpectedValueChanges(findings, normalized, hunk, oldAssertionsParsed, newAssertionsParsed);
+        if (isRelatedImplementationChanged(normalized, change, changedImplFiles)) {
+          emitExpectedValueChanges(findings, normalized, hunk, oldAssertionsParsed, newAssertionsParsed);
+        }
         emitInlineSnapshotChanges(findings, normalized, hunk, oldAssertionsParsed, newAssertionsParsed);
       }
 
@@ -179,6 +180,44 @@ export function detectTestWeakening(changes: FileChange[]): Finding[] {
   }
 
   return findings;
+}
+
+function isRelatedImplementationChanged(
+  testFile: string,
+  testChange: FileChange,
+  changedImplFiles: string[]
+): boolean {
+  if (changedImplFiles.length === 0) return false;
+  const stem = testFile
+    .split("/")
+    .pop()
+    ?.replace(/\.(?:test|spec)\.[a-z0-9]+$/i, "")
+    .replace(/^test_/, "")
+    .replace(/_test\.py$/i, "")
+    .replace(/\.[a-z0-9]+$/i, "")
+    .toLowerCase() ?? "";
+  const testDirParts = new Set(
+    testFile
+      .toLowerCase()
+      .split("/")
+      .slice(0, -1)
+      .filter((p) => p && !["test", "tests", "__tests__", "src", "spec"].includes(p))
+  );
+  const content = testChange.afterContent ?? "";
+  const importTargets = [...content.matchAll(/(?:from\s+["']([^"']+)["']|require\s*\(\s*["']([^"']+)["']\)|from\s+([.\w]+)\s+import)/g)]
+    .map((m) => (m[1] ?? m[2] ?? m[3] ?? "").toLowerCase())
+    .filter(Boolean);
+
+  return changedImplFiles.some((impl) => {
+    const implLower = impl.toLowerCase();
+    const implStem = implLower.split("/").pop()?.replace(/\.[a-z0-9]+$/i, "") ?? "";
+    if (stem && implStem === stem) return true;
+    if (importTargets.some((spec) => spec.includes(implStem) || implLower.includes(spec.replace(/^\.+\//, "").replace(/\./g, "/")))) {
+      return true;
+    }
+    const implDirs = implLower.split("/").slice(0, -1);
+    return implDirs.some((dir) => testDirParts.has(dir));
+  });
 }
 
 function emitMatcherDowngrades(findings: Finding[], file: string, hunk: DiffHunk, oldAssertions: Assertion[], newAssertions: Assertion[]): void {

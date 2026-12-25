@@ -211,6 +211,15 @@
       },
       "description": "Rule- or detector-specific severity overrides enforced consistently across all surfaces."
     },
+    "require_tests_for_changes": {
+      "type": "boolean",
+      "description": "Warn when production files change without corresponding test file updates."
+    },
+    "requirements": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "description": "Optional requirement IDs/tags verified against test titles."
+    },
     "allow_exceptions": {
       "type": "boolean",
       "default": false,

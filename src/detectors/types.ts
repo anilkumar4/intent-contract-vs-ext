@@ -112,6 +112,8 @@ export interface Contract {
   >;
   ignore?: string[];
   severity_overrides?: Record<string, Severity>;
+  require_tests_for_changes?: boolean;
+  requirements?: string[];
   allow_exceptions: boolean;
 }
 

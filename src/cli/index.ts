@@ -11,6 +11,8 @@ import {
   policyTreeHash
 } from "../runtime/contracts";
 import { listCheckpoints, rollbackToCheckpoint, saveCheckpoint } from "../git/checkpoints";
+import { compareTestReports, parseTestReportFile } from "../qa/reportDelta";
+import { runPolicyTestFile } from "../qa/policyTest";
 import { createWorkingTreeSnapshot } from "../git/snapshot";
 import { diffTrees } from "../git/diff";
 import { detectFindingsForWorkspace } from "../detectors";
@@ -122,6 +124,49 @@ export async function runCli(argv: string[], workingDirectory = process.cwd()): 
 
       process.stdout.write(`Compliance report generated: ${outputPath ?? generatedPath}\n`);
       return 0;
+    }
+    if (command === "verify-tests") {
+      const args = filtered.slice(1);
+      let baselineFile: string | undefined;
+      let currentFile: string | undefined;
+      let minCoverage: number | undefined;
+      let format = "text";
+      for (let i = 0; i < args.length; i += 1) {
+        if (args[i] === "--baseline") baselineFile = requireValue(args, ++i, "--baseline");
+        else if (args[i] === "--current") currentFile = requireValue(args, ++i, "--current");
+        else if (args[i] === "--min-coverage") minCoverage = Number(requireValue(args, ++i, "--min-coverage"));
+        else if (args[i] === "--format") format = requireValue(args, ++i, "--format");
+        else throw new Error("Unknown verify-tests option: " + args[i]);
+      }
+      if (!baselineFile || !currentFile) {
+        throw new Error("Usage: intent-contract verify-tests --baseline <report> --current <report> [--min-coverage <pct>] [--format text|json]");
+      }
+      const baseline = await parseTestReportFile(path.resolve(workspace, baselineFile));
+      const current = await parseTestReportFile(path.resolve(workspace, currentFile));
+      const result = compareTestReports(baseline, current, minCoverage);
+      if (format === "json") {
+        process.stdout.write(JSON.stringify(result, null, 2) + "\n");
+      } else {
+        process.stdout.write(`Test delta gate ${result.passed ? "PASSED" : "FAILED"}.\n`);
+        for (const reason of result.reasons) process.stdout.write(`- ${reason}\n`);
+      }
+      return result.passed ? 0 : 1;
+    }
+    if (command === "test-policy") {
+      const args = filtered.slice(1);
+      const formatIdx = args.indexOf("--format");
+      const format = formatIdx >= 0 ? requireValue(args, formatIdx + 1, "--format") : "text";
+      const fixtureArg = args.find((arg, idx) => !arg.startsWith("-") && (formatIdx < 0 || idx !== formatIdx + 1));
+      const result = await runPolicyTestFile(root, fixtureArg ?? ".intent/policy.test.yaml");
+      if (format === "json") {
+        process.stdout.write(JSON.stringify(result, null, 2) + "\n");
+      } else {
+        process.stdout.write(`Policy test suite ${result.passed ? "PASSED" : "FAILED"}: ${result.passedCount}/${result.total} case(s).\n`);
+        for (const c of result.cases) {
+          process.stdout.write(`  ${c.passed ? "PASS" : "FAIL"} ${c.name}${c.reason ? ` — ${c.reason}` : ""}\n`);
+        }
+      }
+      return result.passed ? 0 : 1;
     }
     if (command === "check-path") {
       const target = filtered[1];
@@ -417,6 +462,8 @@ function writeUsage(): void {
     "  intent-contract audit [--policy <path>] [--save-baseline <path>] [--format text|json|sarif]\n" +
     "  intent-contract arch init [--format mermaid|drawio] [--depth <n>] [--output <path>]\n" +
     "  intent-contract report [--output <path>] [--badge <path>] [--pr-comment <path>]\n" +
+    "  intent-contract verify-tests --baseline <report> --current <report> [--min-coverage <pct>] [--format text|json]\n" +
+    "  intent-contract test-policy [<fixture>] [--format text|json]\n" +
     "  intent-contract check-path <file> [--format json]\n" +
     "  intent-contract checkpoint <save|list|rollback> [name]\n" +
     "  intent-contract revert <file>\n" +

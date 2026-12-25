@@ -2,7 +2,7 @@
 
 > **Date:** 2026-12-25  
 > **Baseline Audited:** `v0.4.8` (`Intent-Contract-VS-EXT`)  
-> **Current Progress:** **Phase 0 (`v0.4.9`), Phase 1 (`v0.5.0`), Phase 2 (`v0.6.0`), & Phase 3 (`v0.7.0` — Developer Cockpit, including inline gutters, AST Restore Symbol & embedded Visual Builder v2) complete (22/22 test files, 178/178 tests green)**  
+> **Current Progress:** **Phases 0 (`v0.4.9`), 1 (`v0.5.0`), 2 (`v0.6.0`), 3 (`v0.7.0`), & 4 (`v0.8.0` — QA Integrity Suite & AST Upgrade) complete (23/23 test files, 183/183 tests green, VSIX 2.35 MB)**  
 > **Goal:** Eliminate all P0 correctness, security, and trust loopholes discovered in the `v0.4.8` audit, redesign the core into a unified multi-root hierarchical policy engine, and deliver best-in-class controls for **Application Architects**, **Developers**, and **Testers / QA / SDETs**.
 
 ---
@@ -175,7 +175,7 @@ flowchart TD
 
 ### 0.7 Quick Hygiene & Release Script Fixes
 - **Tasks:**
-  - [ ] Fix `expected_value_changed_with_implementation` (`src/detectors/testWeakening.ts:42-45, 159`): scoped to related/imported production files (queued for Phase 4.2 alongside AST import graph upgrade).
+  - [x] Scoped `expected_value_changed_with_implementation` (`src/detectors/testWeakening.ts`) to related/imported/same-stem/same-directory production files (completed in Phase 4.2).
   - [x] Update `scripts/build-vsix.mjs` to keep `package-lock.json` root version fields in sync with `package.json`.
   - [x] Remove hardcoded version fallbacks `"0.4.5"` and `"0.3.0"` in `src/extension.ts` (now reads `packageManifest.version`).
   - [x] Update `package.json` `categories` from `["Other"]` to `["Testing", "Linters", "Programming Languages", "Other"]` and add `keywords` + `galleryBanner`.
@@ -400,39 +400,32 @@ Split the single tree (`src/ui/treeView.ts`) into 4 focused views inside `intent
 
 ### 4.1 Pluggable AST Adapter Layer (`src/ast/`)
 - **Tasks:**
-  - [ ] Build `src/ast/adapter.ts` defining a uniform `LanguageAstAdapter` interface:
-    - `extractSymbols(source, file): SymbolNode[]` (functions, methods, classes, exports, decorators, exact line/column spans)
-    - `extractImports(source, file): ImportRef[]`
-    - `extractTestBlocks(source, file): TestBlock[]` (test name, skipped/focused flags, assertions with callee/matcher/args/polarity/await state, mocks, try/catch wrappers)
-  - [ ] Implement **`src/ast/tsAdapter.ts`** using the already-bundled TypeScript Compiler API (`JS`, `JSX`, `TS`, `TSX`, `MTS`, `CTS`, `MJS`, `CJS`) — immediately replaces regex in `src/detectors/symbolScope.ts` and token scanning in `src/detectors/testWeakening.ts` / `tautologicalTests.ts` / `architectureDrift.ts` for JS/TS.
-  - [ ] Add optional lazy-loaded **`tree-sitter` WASM adapters** for **Python, Go, Java, Kotlin, C#, and Rust** (bring parity so Go/Java/Kt/C# get full assertion-loss, matcher-downgrade, tolerance-widening, and empty-test-block detection — closing the gap at `src/detectors/testWeakening.ts:88-112`!).
-  - [ ] Ensure fallback behavior gracefully degrades if WASM fails to load in restricted environments.
+  - [x] Built `src/ast/adapter.ts` defining uniform `LanguageAstAdapter` (`extractSymbols`, `extractImports`, `extractTestBlocks`), plus `registerAstAdapter()` and graceful `tryLoadTreeSitterAdapter()`.
+  - [x] Implemented **`src/ast/tsAdapter.ts`** (`TsAstAdapter`, `loadTsAstAdapter`) using the shared bundled TypeScript Compiler API (`JS`, `JSX`, `TS`, `TSX`, `MTS`, `CTS`, `MJS`, `CJS`) extracting exported symbols, imports, test blocks, skipped/focused flags, assertions (async/await, conditional, try/catch), and mocks (`vi.mock`/`jest.mock`/`spyOn`).
+  - [x] Graceful degradation when optional `web-tree-sitter` is absent in offline/restricted environments (zero extra bundle weight).
+  - [ ] Optional runtime `tree-sitter` WASM grammar packs for Python/Go/Java/Kotlin/C#/Rust (adapter registration hook is ready; built-in parsers remain active by default).
 
 ### 4.2 Anti-"Faking Green" v2 Detectors
-Expand `src/detectors/testWeakening.ts` and `src/detectors/tautologicalTests.ts` to catch sneaky agent shortcuts currently missed:
-- [ ] **Test Runner Sabotage:** detect `"test": "true"`, `|| true`, `--passWithNoTests`, `pytest -k nonexistent`, `--bail=0`, or lowered coverage thresholds in `package.json`, `pyproject.toml`, `vitest.config.*`, `jest.config.*`, `.coveragerc`, `Makefile`.
-- [ ] **Conditional Assertions:** flag newly introduced `if (...) { expect(...) }` / `if ...: assert ...` inside tests where assertions can silently skip at runtime.
-- [ ] **Swallowed Exceptions:** flag `try { expect(...); } catch {}` or `except Exception: pass` wrapping assertions.
-- [ ] **Unawaited Async Assertions:** flag `expect(fn()).resolves...` / `.rejects...` missing `await` or `return`.
-- [ ] **Mock Escalation:** flag replacing real assertions with `toHaveBeenCalled()`, or newly mocking the **system under test itself** (`vi.mock("./moduleUnderTest")` / `patch("module_under_test.fn")`).
-- [ ] **Flaky-Masking Inflation:** flag raised timeouts (`setTimeout(99999)` / `timeout: 60000`), added retries (`retries: 5`), or `xfail(strict=False)`.
-- [ ] **Assertion Dilution:** detect net equal assertion count where domain assertions were replaced by trivial `expect(x).not.toBeNull()` / `expect(true).toBe(true)`.
-- [ ] **Import-Scoped Expected-Value Checks:** replace repo-wide `implementationChanged` boolean (`src/detectors/testWeakening.ts:42-45, 159`) with actual dependency graph scoping — only trigger `expected_value_changed_with_implementation` when the **module imported by that test** (or same-stem file) changed!
+Created `src/detectors/testIntegrityV2.ts` (wired into `detectFindingsForWorkspaceDetailed` alongside `testWeakening.ts` and `tautologicalTests.ts`):
+- [x] **Test Runner Sabotage:** `"test": "true"`, `|| true`, `--passWithNoTests`, `pytest -k nonexistent`, `--bail=0`, and lowered coverage thresholds (`lines`/`branches`/`functions`/`statements`/`fail_under`) in `package.json`, `pyproject.toml`, `vitest.config.*`, `jest.config.*`, `.coveragerc`, `Makefile`.
+- [x] **Conditional Assertions:** JS/TS AST `if (...) { expect(...) }` and Python `if ...:\n    assert ...`.
+- [x] **Swallowed Exceptions:** JS/TS AST `try { expect(...); } catch {}` and Python `except ...: pass`.
+- [x] **Unawaited Async Assertions:** JS/TS AST `expect(...).resolves/.rejects` missing `await`/`return`.
+- [x] **Mock Escalation:** mocking/patching the system under test (`vi.mock("./<stem>")`, `jest.mock`, Python `patch("<stem>...")`).
+- [x] **Flaky-Masking Inflation:** inflated timeouts (`>= 60s`), aggressive retries (`>= 3`), and `xfail(strict=False)`.
+- [x] **Assertion Dilution:** equal net assertion count where strict matchers (`toBe`/`toEqual`/`toStrictEqual`) dropped while trivial checks (`toBeDefined`/`toBeTruthy`/`not.toBeNull`) rose.
+- [x] **Import-Scoped Expected-Value Checks:** updated `src/detectors/testWeakening.ts` (`isRelatedImplementationChanged`) so `expected_value_changed_with_implementation` triggers only when an imported, same-stem, or same-directory production file changed.
 
 ### 4.3 Test Impact Analysis & Coverage / Result Delta Gate
 - **Tasks:**
-  - [ ] Add **Reverse Import Graph Test Impact**: map modified production files → impacted test files. Optional policy rule `require_tests_for_changes: true` emits warnings/errors when production behavior changes with zero corresponding test updates.
-  - [ ] Add **`intent-contract verify-tests --baseline <report> --current <report>`** ingesting standard **LCOV (`lcov.info`), Cobertura XML, JUnit XML, and Vitest/Jest JSON**:
-    - Fail if executed test count dropped vs. baseline.
-    - Fail if skipped/disabled test count increased.
-    - Fail if line/branch coverage dropped on modified files below policy threshold.
-    - Zero LLM, works with any existing CI test step.
-  - [ ] Add **Requirement / Test-ID Traceability**: optional `requirements: ["REQ-104", "AC-2"]` in task contract checking that matching test tags/titles exist and pass.
+  - [x] Added **Test Impact Analysis** (`src/qa/testImpact.ts`) mapping modified production files → impacted/untested test files, gated by optional `require_tests_for_changes: true` in contract/policy schema (`src/contract/schema.ts`, `src/contract/merger.ts`).
+  - [x] Added **`intent-contract verify-tests --baseline <report> --current <report> [--min-coverage <pct>] [--format text|json]`** (`src/qa/reportDelta.ts`) ingesting **LCOV (`lcov.info`), Cobertura XML, JUnit XML, and Vitest/Jest JSON** and failing on dropped executed tests, increased skipped/failed tests, or dropped coverage.
+  - [x] Added **Requirement / Test-ID Traceability** (`src/qa/traceability.ts`, optional `requirements: []` in contract/policy schema).
 
 ### 4.4 QA Integrity View & Policy Self-Testing
 - **Tasks:**
-  - [ ] Add dedicated **QA Integrity Panel** (or tab inside Mission Control): per-test-file table showing `Assertion Delta (+/-)`, `Matchers Changed`, `Snapshots Changed`, `Mocks Added`, `Skips Added`, `Impacted Untested Prod Files`, and `Coverage Delta`.
-  - [ ] Add **`intent-contract test-policy`** (inspired by Conftest/OPA): allow Architects & QA engineers to define `.intent/policy.test.yaml` fixtures containing sample diffs/imports labeled `expect: pass` or `expect: fail` with specific rule IDs, runnable in CI to prove org policies actually work before enforcement.
+  - [x] Added **QA Integrity Panel** (`src/qa/qaMetrics.ts`) embedded inside Mission Control Dashboard v2 (`src/ui/dashboard.ts`): per-test-file table showing `Assertion Δ`, `Matchers`, `Snapshots`, `Mocks +`, `Skips +`, and impacted untested production files.
+  - [x] Added **`intent-contract test-policy [<fixture>] [--format text|json]`** (`src/qa/policyTest.ts`) executing `.intent/policy.test.yaml` fixtures (`expect: pass | fail`, optional `expect_rule`) against the real detectors.
 
 ---
 

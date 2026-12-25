@@ -4,6 +4,7 @@ import type { Finding, FileChange } from "../detectors/types";
 import type { Contract } from "../contract/schema";
 import type { ContractSession } from "../state/session";
 import { filterActiveFindings, type Waiver } from "../state/waivers";
+import { computeQaIntegritySummary, type QaIntegritySummary } from "../qa/qaMetrics";
 import { buildCspMeta, createNonce, escapeJsonForScript } from "./webviewSecurity";
 
 export interface DashboardContext {
@@ -31,6 +32,7 @@ interface DashboardStatePayload {
   changeCount: number;
   revertableCount: number;
   trend: number[];
+  qaSummary: QaIntegritySummary;
   activeFindings: Array<{
     id: string;
     severity: string;
@@ -226,6 +228,7 @@ export class MissionControlDashboardPanel {
       changeCount: ctx.changes.length,
       revertableCount: revertableScopeFiles.size,
       trend: [...this.trendHistory],
+      qaSummary: computeQaIntegritySummary(ctx.changes, activeFindings),
       activeFindings: activeFindings.map((f) => ({
         id: f.id,
         severity: f.severity,
@@ -353,6 +356,8 @@ export class MissionControlDashboardPanel {
   <div class="grid-scorecards" id="scorecards"></div>
   <div class="section-title" id="findingsHeading">Active Violations</div>
   <div id="findingsContainer"></div>
+  <div class="section-title" id="qaHeading">QA Integrity Panel</div>
+  <div id="qaContainer"></div>
 
   <script type="application/json" id="initialDashboardState">${escapeJsonForScript(initialState)}</script>
   <script nonce="${nonce}">
@@ -468,6 +473,33 @@ export class MissionControlDashboardPanel {
         });
         table.append(thead, tbody);
         container.replaceChildren(table);
+
+        const qa = state.qaSummary || { files: [], untestedProductionFiles: [] };
+        const qaContainer = document.getElementById('qaContainer');
+        const qaNodes = [];
+        if ((qa.files || []).length > 0) {
+          const qt = el('table', undefined, 'findings-table');
+          const qth = el('thead');
+          const qhr = el('tr');
+          ['Test File', 'Assertion Δ', 'Matchers', 'Snapshots', 'Mocks +', 'Skips +'].forEach((h) => qhr.appendChild(el('th', h)));
+          qth.appendChild(qhr);
+          const qtb = el('tbody');
+          qa.files.forEach((row) => {
+            const tr = el('tr');
+            const deltaText = (row.assertionDelta > 0 ? '+' : '') + String(row.assertionDelta);
+            tr.append(el('td', row.file), el('td', deltaText), el('td', row.matchersChanged), el('td', row.snapshotsChanged), el('td', row.mocksAdded), el('td', row.skipsAdded));
+            qtb.appendChild(tr);
+          });
+          qt.append(qth, qtb);
+          qaNodes.push(qt);
+        }
+        if ((qa.untestedProductionFiles || []).length > 0) {
+          qaNodes.push(el('div', 'Impacted untested production file(s): ' + qa.untestedProductionFiles.join(', '), 'card-hint'));
+        }
+        if (qaNodes.length === 0) {
+          qaNodes.push(el('div', 'No test file changes or untested production deltas detected.', 'empty-state'));
+        }
+        qaContainer.replaceChildren(...qaNodes);
       };
 
       document.addEventListener('click', (event) => {

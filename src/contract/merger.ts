@@ -158,6 +158,8 @@ export function mergePolicyStack(stack: PolicyStack): MergedPolicyResult {
 
   // Merge ignore lists: only upstream ignores are always applied; task ignores cannot mask upstream read_only (already checked).
   const mergedIgnore = uniqueStrings(allDocs.flatMap((doc) => doc.ignore ?? []));
+  const mergedRequireTests = allDocs.some((doc) => doc.require_tests_for_changes === true);
+  const mergedRequirements = uniqueStrings(allDocs.flatMap((doc) => doc.requirements ?? []));
 
   // allow_exceptions: all tiers that explicitly define exceptions policy or upstream policy must allow it.
   const mergedAllowExceptions = upstreamDocs.length === 0
@@ -181,6 +183,8 @@ export function mergePolicyStack(stack: PolicyStack): MergedPolicyResult {
     forbid: mergedForbid,
     ...(mergedIgnore.length > 0 ? { ignore: mergedIgnore } : {}),
     ...(Object.keys(mergedSeverityOverrides).length > 0 ? { severity_overrides: mergedSeverityOverrides } : {}),
+    ...(mergedRequireTests ? { require_tests_for_changes: true } : {}),
+    ...(mergedRequirements.length > 0 ? { requirements: mergedRequirements } : {}),
     allow_exceptions: mergedAllowExceptions
   };
 
