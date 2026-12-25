@@ -240,7 +240,12 @@ export class ArchitectureInspectorPanel {
 
   private buildPayload(ctx: ArchitectureInspectorContext): InspectorStatePayload {
     const hasSession = Boolean(ctx.session && ctx.contract);
-    const hasArchConfig = Boolean(ctx.contract?.architecture?.diagram || ctx.contract?.architecture?.layers?.length);
+    const hasArchConfig = Boolean(
+      ctx.contract?.architecture?.diagram ||
+      ctx.contract?.architecture?.layers?.length ||
+      ctx.contract?.architecture?.forbid_edges?.length ||
+      ctx.contract?.architecture?.rules
+    );
     const hasForbid = Boolean(ctx.contract?.forbid.includes("architecture_drift"));
     const analysis = ctx.analysis;
     const violations = analysis?.violations ?? [];

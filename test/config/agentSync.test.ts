@@ -161,5 +161,20 @@ describe("Agent prompt hot-sync", () => {
     }, contractWithHighRisk);
     expect(tamperedFindings.length).toBeGreaterThan(0);
   });
+
+  it("renders layered architecture policies without emitting undefined diagram paths", () => {
+    const layeredContract: Contract = {
+      ...sampleContract,
+      architecture: {
+        mode: "layered",
+        default_policy: "allow_unless_forbidden",
+        layers: [{ name: "ui", globs: ["src/ui/**"], can_depend_on: ["src/core/**"] }]
+      },
+      forbid: ["architecture_drift"]
+    };
+    const section = renderTaskPromptSection(layeredContract);
+    expect(section).not.toContain("undefined");
+    expect(section).toContain("Architecture policy mode: `layered`");
+  });
 });
 

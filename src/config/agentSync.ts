@@ -179,9 +179,15 @@ export function renderTaskPromptSection(contract: Contract): string {
     : "- None";
   const forbidList = contract.forbid.map((f) => `- \`${f}\``).join("\n");
 
-  const archSection = contract.architecture
-    ? `\n### 📐 Architecture Boundaries\n- Diagram policy: \`${contract.architecture.diagram}\`\n- Cross-module imports not drawn in this diagram are strictly prohibited.\n`
-    : "";
+  let archSection = "";
+  if (contract.architecture) {
+    if (contract.architecture.diagram) {
+      archSection = `\n### 📐 Architecture Boundaries\n- Diagram policy: \`${contract.architecture.diagram}\`\n- Cross-module imports not drawn in this diagram are strictly prohibited.\n`;
+    } else {
+      const modeLabel = contract.architecture.mode ?? "layered";
+      archSection = `\n### 📐 Architecture Boundaries\n- Architecture policy mode: \`${modeLabel}\` (defined in active contract/policy).\n- Cross-module imports violating layer, forbidden-edge, cycle, public-API, or fan-out rules are prohibited.\n`;
+    }
+  }
 
   return `${TASK_START_TAG}
 ## 🛡️ Active Task Intent Contract: ${contract.name}
