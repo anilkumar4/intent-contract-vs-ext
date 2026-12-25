@@ -1,62 +1,157 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import type { Contract, Finding, FileChange } from "./types";
 import { makeFinding } from "./finding";
 import { changedLine, diffEvidence } from "./diffEvidence";
 
 const dependencySections = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies", "overrides", "resolutions"];
+const defaultLifecycleScripts = ["preinstall", "install", "postinstall", "preuninstall", "postuninstall"];
 const lockfiles = new Set([
   "package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "bun.lockb", "bun.lock",
   "poetry.lock", "Pipfile.lock", "Cargo.lock", "go.sum", "Gemfile.lock", "gradle.lockfile", "packages.lock.json"
 ]);
 
 export function detectDependencies(changes: FileChange[], contract: Contract): Finding[] {
-  if (!contract.forbid.includes("new_dependencies")) return [];
+  const policy = contract.dependencies;
+  const forbidAll = contract.forbid.includes("new_dependencies") && (!policy?.mode || policy.mode === "forbid_all_changes");
+  const hasPolicy = Boolean(policy && (policy.mode || policy.banned_packages?.length || policy.forbid_script_changes?.length || policy.allowed_packages?.length));
+  if (!forbidAll && !hasPolicy) return [];
+
+  const bannedSet = new Set((policy?.banned_packages ?? []).map((p) => p.toLowerCase()));
+  const allowedSet = new Set((policy?.allowed_packages ?? []).map((p) => p.toLowerCase()));
+  const watchedScripts = new Set([...defaultLifecycleScripts, ...(policy?.forbid_script_changes ?? [])].map((s) => s.toLowerCase()));
   const findings: Finding[] = [];
   const changedManifests = changes.filter((change) => changePaths(change).some(isManifest));
 
   for (const change of changedManifests) {
     const beforePath = change.oldFile ?? change.file;
     const afterPath = change.newFile ?? change.file;
-    const before = extractDependencies(beforePath, change.beforeContent ?? "");
-    const after = extractDependencies(afterPath, change.afterContent ?? "");
+    const before = extractDependencies(beforePath, change.beforeContent ?? "", watchedScripts);
+    const after = extractDependencies(afterPath, change.afterContent ?? "", watchedScripts);
     const updated = [...after.entries()]
       .filter(([name, version]) => !before.has(name) || before.get(name) !== version)
       .sort(([left], [right]) => left.localeCompare(right));
     for (const [name, version] of updated) {
       const oldVersion = before.get(name);
+      const isScript = name.endsWith(" script");
+      const lowerName = name.toLowerCase();
       const dependencyChange = oldVersion === undefined ? `${name}=${version}` : `${name}: ${oldVersion} -> ${version}`;
       const evidence = `${dependencyChange}\n${diffEvidence(change, name)}`;
       const line = changedLine(change, name);
-      findings.push(makeFinding(
-        "dependencies", afterPath, "dependency_changed", evidence, "error",
-        oldVersion === undefined ? `New dependency added: ${name}` : `Dependency version changed: ${name}`,
-        line,
-        "Revert the dependency change unless it is required and explicitly approved; implement the requested behavior using the current dependency set.",
-        name
-      ));
+
+      if (isScript) {
+        const scriptKey = name.slice(0, -" script".length).toLowerCase();
+        if (forbidAll || policy?.forbid_script_changes?.some((s) => s.toLowerCase() === scriptKey) || defaultLifecycleScripts.includes(scriptKey)) {
+          findings.push(makeFinding(
+            "dependencies", afterPath, "script_changed", evidence, "error",
+            oldVersion === undefined ? `Package ${scriptKey} script added` : `Package ${scriptKey} script modified`,
+            line,
+            "Revert the protected package.json script change unless explicitly approved.",
+            name
+          ));
+        }
+        continue;
+      }
+
+      if (bannedSet.has(lowerName)) {
+        findings.push(makeFinding(
+          "dependencies", afterPath, "banned_dependency", evidence, "error",
+          `Banned dependency detected: ${name}`,
+          line,
+          `Remove "${name}" because it is explicitly banned by repository policy.`,
+          `banned:${name}`
+        ));
+        continue;
+      }
+
+      if (policy?.mode === "allowlist") {
+        if (!allowedSet.has(lowerName)) {
+          findings.push(makeFinding(
+            "dependencies", afterPath, "dependency_not_allowlisted", evidence, "error",
+            `Dependency "${name}" is not in dependencies.allowed_packages`,
+            line,
+            `Revert "${name}" or add it to dependencies.allowed_packages after architect approval.`,
+            name
+          ));
+        }
+        continue;
+      }
+
+      if (forbidAll) {
+        findings.push(makeFinding(
+          "dependencies", afterPath, "dependency_changed", evidence, "error",
+          oldVersion === undefined ? `New dependency added: ${name}` : `Dependency version changed: ${name}`,
+          line,
+          "Revert the dependency change unless it is required and explicitly approved; implement the requested behavior using the current dependency set.",
+          name
+        ));
+      }
     }
   }
+
+  if (forbidAll || policy?.mode === "allowlist") {
+    for (const change of changes) {
+      for (const lockfile of changePaths(change).filter(isLockfile)) {
+        const manifest = correspondingManifest(lockfile);
+        const paired = manifest !== undefined && changedManifests.some((candidate) => changePaths(candidate).includes(manifest));
+        const severity = paired ? "warning" : "error";
+        const evidence = `${paired ? `lockfile changed with ${manifest}` : `lockfile changed without ${manifest ?? "a matching manifest"}`}\n${diffEvidence(change)}`;
+        findings.push(makeFinding(
+          "dependencies", lockfile, "lockfile_changed", evidence, severity,
+          paired
+            ? `Lockfile changed: ${path.posix.basename(lockfile)}`
+            : `Lockfile changed without a matching manifest change: ${path.posix.basename(lockfile)}`,
+          changedLine(change),
+          paired
+            ? "Review the lockfile updates and keep them aligned with the approved manifest change; revert unrelated package churn."
+            : "Revert the lockfile change or update the matching manifest only when a dependency change is explicitly approved.",
+          lockfile
+        ));
+      }
+    }
+  }
+
+  return findings;
+}
+
+/**
+ * Offline license check inspecting locally installed node_modules/<pkg>/package.json when available.
+ */
+export async function detectDeniedLicenses(root: string, changes: FileChange[], contract: Contract): Promise<Finding[]> {
+  const denied = contract.dependencies?.denied_licenses ?? [];
+  if (denied.length === 0) return [];
+  const deniedSet = new Set(denied.map((l) => l.toUpperCase()));
+  const findings: Finding[] = [];
 
   for (const change of changes) {
-    for (const lockfile of changePaths(change).filter(isLockfile)) {
-      const manifest = correspondingManifest(lockfile);
-      const paired = manifest !== undefined && changedManifests.some((candidate) => changePaths(candidate).includes(manifest));
-      const severity = paired ? "warning" : "error";
-      const evidence = `${paired ? `lockfile changed with ${manifest}` : `lockfile changed without ${manifest ?? "a matching manifest"}`}\n${diffEvidence(change)}`;
-      findings.push(makeFinding(
-        "dependencies", lockfile, "lockfile_changed", evidence, severity,
-        paired
-          ? `Lockfile changed: ${path.posix.basename(lockfile)}`
-          : `Lockfile changed without a matching manifest change: ${path.posix.basename(lockfile)}`,
-        changedLine(change),
-        paired
-          ? "Review the lockfile updates and keep them aligned with the approved manifest change; revert unrelated package churn."
-          : "Revert the lockfile change or update the matching manifest only when a dependency change is explicitly approved.",
-        lockfile
-      ));
+    const afterPath = (change.newFile ?? change.file).replace(/\\/g, "/");
+    if (path.posix.basename(afterPath) !== "package.json" || !change.afterContent) continue;
+    const before = extractDependencies(afterPath, change.beforeContent ?? "", new Set());
+    const after = extractDependencies(afterPath, change.afterContent, new Set());
+    for (const [pkg] of after) {
+      if (pkg.endsWith(" script") || before.has(pkg)) continue;
+      const manifestPath = path.join(root, "node_modules", pkg, "package.json");
+      try {
+        const pkgJson = JSON.parse(await fs.readFile(manifestPath, "utf8")) as { license?: string | { type?: string } };
+        const license = typeof pkgJson.license === "string"
+          ? pkgJson.license
+          : typeof pkgJson.license?.type === "string"
+            ? pkgJson.license.type
+            : undefined;
+        if (license && deniedSet.has(license.toUpperCase())) {
+          findings.push(makeFinding(
+            "dependencies", afterPath, "denied_license", `${pkg} (${license})`, "error",
+            `Denied license "${license}" detected for dependency "${pkg}".`,
+            changedLine(change, pkg),
+            `Replace "${pkg}" with a dependency using an approved license.`,
+            `license:${pkg}`
+          ));
+        }
+      } catch {
+        // Offline / package not installed locally — skip cleanly without network calls.
+      }
     }
   }
-
   return findings;
 }
 
@@ -97,10 +192,10 @@ function correspondingManifest(lockfile: string): string | undefined {
   return manifestName ? path.posix.join(directory, manifestName) : undefined;
 }
 
-function extractDependencies(file: string, content: string): Map<string, string> {
+function extractDependencies(file: string, content: string, watchedScripts: Set<string> = new Set(defaultLifecycleScripts)): Map<string, string> {
   const name = path.posix.basename(file.replace(/\\/g, "/"));
   if (!content) return new Map();
-  if (name === "package.json") return parsePackageJson(content);
+  if (name === "package.json") return parsePackageJson(content, watchedScripts);
   if (/^requirements.*\.txt$/i.test(name)) return parseRequirements(content);
   if (name === "go.mod") return parseGoMod(content);
   if (name === "Cargo.toml") return parseCargoToml(content);
@@ -113,7 +208,7 @@ function extractDependencies(file: string, content: string): Map<string, string>
   return new Map();
 }
 
-function parsePackageJson(content: string): Map<string, string> {
+function parsePackageJson(content: string, watchedScripts: Set<string>): Map<string, string> {
   const result = new Map<string, string>();
   try {
     const parsed: unknown = JSON.parse(content);
@@ -128,9 +223,8 @@ function parsePackageJson(content: string): Map<string, string> {
     }
     const scripts = root.scripts;
     if (typeof scripts === "object" && scripts !== null && !Array.isArray(scripts)) {
-      const lifecycle = ["preinstall", "install", "postinstall", "preuninstall", "postuninstall"];
       for (const [key, val] of Object.entries(scripts)) {
-        if (lifecycle.includes(key.toLowerCase())) {
+        if (watchedScripts.has(key.toLowerCase())) {
           result.set(`${key} script`, stringifyVersion(val));
         }
       }

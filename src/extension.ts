@@ -3,7 +3,7 @@ import packageManifest from "../package.json";
 import path from "node:path";
 import fs from "node:fs/promises";
 import { createDefaultContract } from "./contract/template";
-import { discoverContracts, loadContract, parseContract } from "./contract/loader";
+import { discoverContracts, loadContract, loadEffectiveContractFromTree } from "./contract/loader";
 import type { Contract } from "./contract/schema";
 import { ContractEngine } from "./core/engine";
 import { detectFindingsForWorkspaceDetailed } from "./detectors";
@@ -174,6 +174,32 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
           await stopContract();
         }
       );
+    }),
+    vscode.commands.registerCommand("intentContract.archInit", async () => {
+      const repoRoot = root ?? await workspaceRepositoryRoot();
+      if (!repoRoot) return;
+      const format = await vscode.window.showQuickPick(
+        [
+          { label: "Mermaid (.mmd)", description: "Inline [glob/**] node mappings", value: "mermaid" as const },
+          { label: "Draw.io (.drawio)", description: "XML diagram editable in Draw.io", value: "drawio" as const }
+        ],
+        { placeHolder: "Select generated architecture diagram format" }
+      );
+      if (!format) return;
+      try {
+        const generated = await engine.generateArchitecture(repoRoot, { format: format.value, depth: 2 });
+        const relOut = format.value === "drawio" ? "docs/architecture.drawio" : "docs/architecture.mmd";
+        const absOut = path.join(repoRoot, relOut);
+        await fs.mkdir(path.dirname(absOut), { recursive: true });
+        await fs.writeFile(absOut, generated.content, "utf8");
+        const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(absOut));
+        await vscode.window.showTextDocument(doc);
+        void vscode.window.showInformationMessage(
+          `Generated ${relOut} with ${generated.nodes.length} module(s) and ${generated.edges.length} edge(s).`
+        );
+      } catch (error) {
+        void vscode.window.showErrorMessage(`Could not generate architecture diagram: ${errorMessage(error)}`);
+      }
     }),
     vscode.commands.registerCommand("intentContract.visualizeArchitecture", async () => {
       if (!latestArchitectureAnalysis && root && session && contract?.architecture && contract.forbid.includes("architecture_drift")) {
@@ -684,13 +710,14 @@ async function exportArchitectureDriftDiagram(): Promise<void> {
     if (!analysis || !analysis.graph.nodes.size) {
       throw new Error(analysis?.findings[0]?.message ?? "The architecture diagram contains no recognized nodes.");
     }
-    const diagram = renderArchitectureDriftDiagram(analysis.graph, analysis.violations, contract.architecture.diagram);
+    const policyRef = contract.architecture.diagram ?? session.activeContract;
+    const diagram = renderArchitectureDriftDiagram(analysis.graph, analysis.violations, policyRef);
     const outputPath = path.join(root, ".intent", ".architecture-drift.mmd");
     await fs.mkdir(path.dirname(outputPath), { recursive: true });
     await fs.writeFile(outputPath, diagram, "utf8");
 
     const fence = String.fromCharCode(96).repeat(3);
-    architecturePreviewText = "# Architecture drift report\n\nOfficial policy: " + contract.architecture.diagram +
+    architecturePreviewText = "# Architecture drift report\n\nOfficial policy: " + policyRef +
       "\n\n" + fence + "mermaid\n" + diagram + fence + "\n";
     architecturePreviewEmitter.fire(architecturePreviewUri);
     try {
@@ -836,9 +863,11 @@ function errorMessage(error: unknown): string {
 }
 
 async function loadContractFromBaseline(repoRoot: string, savedSession: ContractSession): Promise<Contract> {
+  const policyTree = policyTreeHash(savedSession);
   const buffer = await gitBuffer(repoRoot, [
-    "cat-file", "blob", `${policyTreeHash(savedSession)}:${savedSession.activeContract}`
+    "cat-file", "blob", `${policyTree}:${savedSession.activeContract}`
   ]);
-  return parseContract(buffer.toString("utf8"), path.basename(savedSession.activeContract));
+  const effective = await loadEffectiveContractFromTree(repoRoot, policyTree, savedSession.activeContract, buffer.toString("utf8"));
+  return effective.contract;
 }
 

@@ -1,10 +1,16 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { parse } from "yaml";
-import { discoverContracts, loadContract, parseContract } from "../contract/loader";
+import {
+  discoverContracts,
+  loadContract,
+  loadEffectiveContractFromDisk,
+  loadEffectiveContractFromTree
+} from "../contract/loader";
 import { ensureIntentMetadataIgnored } from "../contract/template";
 import { detectFindingsForWorkspaceDetailed } from "../detectors";
-import type { ArchitectureAnalysis } from "../detectors/architectureDrift";
+import { auditArchitecture as runArchitectureAudit, type ArchitectureAnalysis } from "../detectors/architectureDrift";
+import { writeDebtBaseline, type ArchDebtEntry } from "../architecture/graphAnalysis";
 import type { Contract } from "../contract/schema";
 import type { Finding, ParsedDiff } from "../detectors/types";
 import { diffTrees } from "../git/diff";
@@ -20,7 +26,15 @@ import {
 } from "../git/snapshot";
 import { revertFileToBaseline } from "../git/revert";
 import { readSession, removeSession, writeSession, type ContractSession } from "../state/session";
-import { filterActiveFindings, readWaiversForContract, type Waiver } from "../state/waivers";
+import {
+  addWaiver,
+  filterActiveFindings,
+  readCodeowners,
+  readWaiversForContract,
+  validateWaiverAgainstPolicy,
+  writePrWaiver,
+  type Waiver
+} from "../state/waivers";
 import { formatFindingsForAgent } from "../state/formatViolations";
 import { writeViolationSummary } from "../state/violations";
 import { toRepoPath } from "../util/paths";
@@ -68,8 +82,10 @@ export async function getActiveContract(root: string): Promise<ContractSummary> 
   if (!existing) throw new Error("No active Intent Contract session was found. Start a contract first.");
   const session = await ensurePolicyBaselineRef(root, existing);
   const repoPath = normalizeContractPath(session.activeContract, root);
-  const yaml = (await gitBuffer(root, ["cat-file", "blob", policyTreeHash(session) + ":" + repoPath])).toString("utf8");
-  return { path: repoPath, yaml, contract: parseContract(yaml, repoPath), session };
+  const policyTree = policyTreeHash(session);
+  const yaml = (await gitBuffer(root, ["cat-file", "blob", policyTree + ":" + repoPath])).toString("utf8");
+  const effective = await loadEffectiveContractFromTree(root, policyTree, repoPath, yaml);
+  return { path: repoPath, yaml, contract: effective.contract, session };
 }
 
 export async function verifyIntentContract(
@@ -97,7 +113,8 @@ export async function verifyIntentContract(
     : session?.activeContract;
   if (!contractFile) throw new Error("No active contract. Start one or pass --contract <path>.");
   const contractYaml = (await gitBuffer(root, ["cat-file", "blob", policyTree + ":" + contractFile])).toString("utf8");
-  const contract = parseContract(contractYaml, contractFile);
+  const effective = await loadEffectiveContractFromTree(root, policyTree, contractFile, contractYaml);
+  const contract = effective.contract;
 
   const snapshotStart = Date.now();
   const currentTree = options.index
@@ -137,7 +154,8 @@ export async function verifyIntentContract(
   const detectMs = Date.now() - detectStart;
 
   const waivers = await readWaiversForContract(root, contract.allow_exceptions);
-  const findings = filterActiveFindings(allFindings, waivers);
+  const codeowners = contract.exceptions?.require_approver_codeowners ? await readCodeowners(root) : undefined;
+  const findings = filterActiveFindings(allFindings, waivers, Date.now(), contract, codeowners);
   try {
     await writeViolationSummary(root, allFindings, waivers);
   } catch {
@@ -243,7 +261,8 @@ export async function startIntentContract(
     await pruneOrphanBaselineRefs(root, new Set([session.baselineRef, session.originalBaselineRef].filter(Boolean) as string[]));
     await unlinkIfPresent(path.join(root, ".intent", ".violations.md"));
     const baselineYaml = (await gitBuffer(root, ["cat-file", "blob", snapshot.baselineTreeHash + ":" + relative])).toString("utf8");
-    return { path: relative, yaml: baselineYaml, contract: parseContract(baselineYaml, relative), session };
+    const effective = await loadEffectiveContractFromTree(root, snapshot.baselineTreeHash, relative, baselineYaml);
+    return { path: relative, yaml: baselineYaml, contract: effective.contract, session };
   });
 }
 
@@ -376,12 +395,14 @@ async function analyzeActiveScopeFiles(root: string) {
   const repoPath = normalizeContractPath(session.activeContract, root);
   const policyTree = policyTreeHash(session);
   const contractYaml = (await gitBuffer(root, ["cat-file", "blob", policyTree + ":" + repoPath])).toString("utf8");
-  const contract = parseContract(contractYaml, repoPath);
+  const effective = await loadEffectiveContractFromTree(root, policyTree, repoPath, contractYaml);
+  const contract = effective.contract;
   const currentTree = await createWorkingTreeSnapshot(root, contract.scope.read_only);
   const diff = await diffTrees(root, policyTree, currentTree);
   const { findings: allFindings } = await detectFindingsForWorkspaceDetailed(root, policyTree, diff, contract, repoPath);
   const waivers = await readWaiversForContract(root, contract.allow_exceptions);
-  const activeFindings = filterActiveFindings(allFindings, waivers);
+  const codeowners = contract.exceptions?.require_approver_codeowners ? await readCodeowners(root) : undefined;
+  const activeFindings = filterActiveFindings(allFindings, waivers, Date.now(), contract, codeowners);
 
   const scopeFiles = new Set<string>();
   const nonScopeFiles = new Set<string>();
@@ -538,6 +559,96 @@ async function unlinkIfPresent(filePath: string): Promise<void> {
   } catch (error) {
     if (!isMissing(error)) throw error;
   }
+}
+
+export interface ArchitectureAuditOptions {
+  policyPath?: string;
+  saveBaseline?: string;
+}
+
+export interface ArchitectureAuditResult {
+  passed: boolean;
+  errorCount: number;
+  warningCount: number;
+  contract: Contract;
+  policyTree: string;
+  analysis: ArchitectureAnalysis;
+  savedBaselinePath?: string;
+}
+
+export async function auditIntentArchitecture(
+  root: string,
+  options: ArchitectureAuditOptions = {}
+): Promise<ArchitectureAuditResult> {
+  const candidates = options.policyPath
+    ? [normalizeContractPath(options.policyPath, root)]
+    : [".intent/policy.yaml", ".intent/policy.yml"];
+  let selectedPath: string | undefined;
+  for (const candidate of candidates) {
+    try {
+      await fs.access(path.join(root, candidate));
+      selectedPath = candidate;
+      break;
+    } catch {
+      continue;
+    }
+  }
+  if (!selectedPath) {
+    throw new Error("No architecture policy file found. Create .intent/policy.yaml or pass --policy <path>.");
+  }
+
+  const effective = await loadEffectiveContractFromDisk(root, path.join(root, selectedPath));
+  const contract = effective.contract;
+  const policyTree = await createWorkingTreeSnapshot(root, contract.scope.read_only, { mode: "fast" });
+  const analysis = await runArchitectureAudit(root, policyTree, contract, selectedPath, root);
+
+  let savedBaselinePath: string | undefined;
+  if (options.saveBaseline) {
+    const entries: ArchDebtEntry[] = [...analysis.violations, ...(analysis.frozenViolations ?? [])].map((v) => ({
+      rule: v.rule ?? "unlisted_edge",
+      sourceNode: v.sourceNode,
+      targetNode: v.targetNode,
+      sourceFile: v.sourceFile,
+      targetFile: v.targetFile
+    }));
+    savedBaselinePath = await writeDebtBaseline(root, options.saveBaseline, entries);
+  }
+
+  const errorCount = analysis.findings.filter((f) => f.severity === "error").length;
+  const warningCount = analysis.findings.filter((f) => f.severity === "warning").length;
+  return {
+    passed: errorCount === 0,
+    errorCount,
+    warningCount,
+    contract,
+    policyTree,
+    analysis,
+    ...(savedBaselinePath ? { savedBaselinePath } : {})
+  };
+}
+
+export async function addContractWaiver(
+  root: string,
+  waiver: Waiver,
+  finding: { rule?: string; detector?: string; file?: string } = {}
+): Promise<{ pathKind: "local" | "pr_yaml"; filePath?: string }> {
+  const active = await getActiveContract(root);
+  if (!active.contract.allow_exceptions) {
+    throw new Error("Active contract sets allow_exceptions: false; waivers are disallowed.");
+  }
+  const codeowners = active.contract.exceptions?.require_approver_codeowners
+    ? await readCodeowners(root)
+    : undefined;
+  const check = validateWaiverAgainstPolicy(waiver, finding, active.contract, codeowners);
+  if (!check.allowed) {
+    throw new Error(check.reason ?? "Waiver rejected by policy.");
+  }
+  if (active.contract.exceptions?.require_approver_codeowners) {
+    const filePath = await writePrWaiver(root, waiver);
+    return { pathKind: "pr_yaml", filePath };
+  }
+  await addWaiver(root, waiver);
+  return { pathKind: "local" };
 }
 
 function isMissing(error: unknown): boolean {

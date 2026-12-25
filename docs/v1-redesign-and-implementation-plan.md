@@ -2,7 +2,7 @@
 
 > **Date:** 2026-12-25  
 > **Baseline Audited:** `v0.4.8` (`Intent-Contract-VS-EXT`)  
-> **Current Progress:** **Phase 0 (`v0.4.9` — core fixes) & Phase 1 (`v0.5.0`) complete (20/20 test files, 162/162 tests green; VSIX 2.28 MB down from 4.24 MB with shared `dist/typescript.js`, JSON Schema & YAML snippets)**  
+> **Current Progress:** **Phase 0 (`v0.4.9` — core fixes), Phase 1 (`v0.5.0`), & Phase 2 (`v0.6.0` — Architect Power & 3-Tier Policy Engine) complete (21/21 test files, 170/170 tests green, VSIX 2.32 MB)**  
 > **Goal:** Eliminate all P0 correctness, security, and trust loopholes discovered in the `v0.4.8` audit, redesign the core into a unified multi-root hierarchical policy engine, and deliver best-in-class controls for **Application Architects**, **Developers**, and **Testers / QA / SDETs**.
 
 ---
@@ -138,7 +138,7 @@ flowchart TD
   - [x] Exported shared `filterActiveFindings(findings, waivers, now)` helper and switched `violations.ts` and `dashboard.ts` to use it.
   - [x] Fix `src/state/report.ts` to check `"test_weakening"` and `"new_dependencies"` accurately (matching `contractSchema`).
   - [x] Rename "Cryptographic Audit Seal" to "Baseline Integrity Reference" (noting it is a Git tree hash reference, not a signature).
-  - [ ] Add anti-tamper guard for `.intent/waivers.json` / git-tracked PR waiver verification (deferred to Phase 2.5).
+  - [x] Added git-tracked PR waiver YAML support (`.intent/waivers/<id>.yaml`) alongside `.intent/waivers.json`, plus fail-closed `exceptions` policy validation (`waivable_rules`, `non_waivable_rules`, `require_ticket_pattern`, `require_approver_codeowners`) in `src/state/waivers.ts`.
 - **Files:** `src/state/waivers.ts`, `src/state/violations.ts`, `src/state/report.ts`, `src/ui/dashboard.ts`.
 - **Verification:**
   - [x] Updated `test/state/waivers.test.ts` (invalid `expires_at` fails closed + `filterActiveFindings`) and `test/state/report.test.ts` (`Baseline Integrity Reference`).
@@ -298,7 +298,11 @@ flowchart TD
     require_ticket_pattern: "^(JIRA|GH)-[0-9]+$"
     require_approver_codeowners: true
   ```
-- **Monotonic Merge Rules:**
+- **Monotonic Merge Rules & Implementation Status:**
+  - [x] Extended `src/contract/schema.ts`, `src/detectors/types.ts`, and `schemas/intent-contract.schema.json` with `schema_version: 2`, `tier: policy|qa|task`, layered/hybrid architecture, `forbid_edges`, `rules` (`no_cycles`, `public_api_only`, `max_fan_out`), `debt_baseline`, `dependencies` policies, `high_risk.packs`, `scope.read_only_symbols`, `exceptions`, and forbid rules `api_breaking_changes` / `destructive_migrations` (full v1 backwards compatibility preserved).
+  - [x] Implemented `src/contract/merger.ts` (`mergePolicyStack`, `PolicyMergeError`): unions `read_only`, `read_only_symbols`, `forbid`, `forbid_edges`, `non_waivable_rules`, `banned_packages`; intersects `modify_symbols` and `allowed_packages`; rejects weakening attempts (`severity_overrides` error→warning, `default_policy` deny→allow, `waivable_rules` overriding `non_waivable_rules`, `high_risk.exclude` vs upstream `include`, `ignore` vs upstream `read_only`, re-enabling disabled `allow_emergency_override`).
+  - [x] Wired `loadEffectiveContractFromTree` / `loadEffectiveContractFromDisk` in `src/contract/loader.ts`, `src/runtime/contracts.ts`, `src/extension.ts`, and `discoverContracts()` (skipping `tier: policy|qa` when selecting task contracts).
+  - [x] Enforced `scope.read_only_symbols` in `src/detectors/symbolScope.ts` even when `modify_symbols` is empty.
   - `read_only`, `read_only_symbols`, `forbid`, `forbid_edges`, `non_waivable_rules`, `banned_packages` = **union** (downstream can only add restrictions).
   - `scope.modify` (Tier 3) = **intersection** / narrowed subset (cannot remove Tier 1 `read_only`!).
   - `default_policy`: `deny_unlisted_edges` always beats `allow_unless_forbidden`.
@@ -307,41 +311,41 @@ flowchart TD
 
 ### 2.2 Full-Repo Architecture Audit & Brownfield Debt Ratchet
 - **Tasks:**
-  - [ ] Add `intent-contract audit [--save-baseline .intent/arch-debt.json] [--format text|json|sarif]` to CLI and `ContractEngine`.
-  - [ ] Scan **all** repository source files (not just `diff.changes` as in `src/detectors/architectureDrift.ts:76-80`) to report every existing layer breach, unlisted edge, cycle, public-API bypass, and high fan-out module.
-  - [ ] **Debt Ratchet:** Save existing violations into `.intent/arch-debt.json` (committed to Git). During PR/session checks, **legacy frozen breaches do not block**, **new breaches fail**, and **fixed breaches prompt baseline shrinking**!
-  - [ ] Add **transitive edge detection** (BFS/DFS reachability over the resolved dependency graph) and **Tarjan's SCC algorithm** for `no_cycles` detection.
-  - [ ] Add **diagram-to-code staleness detection** (edges drawn in Mermaid/Draw.io that have zero real imports in code).
-  - [ ] Support Mermaid `subgraph` / C4 boundary containers in `src/architecture/diagramParser.ts:104` as logical architectural groups.
+  - [x] Added `intent-contract audit [--policy <path>] [--save-baseline .intent/arch-debt.json] [--format text|json|sarif]` to CLI (`src/cli/index.ts`), `src/runtime/contracts.ts`, and `ContractEngine`.
+  - [x] Added `auditArchitecture()` in `src/detectors/architectureDrift.ts` scanning **all** tracked source files (`git ls-files -z`) for layer breaches, unlisted edges, forbidden edges, cycles, public-API bypasses, and max fan-out violations.
+  - [x] **Debt Ratchet:** Implemented `src/architecture/graphAnalysis.ts` (`readDebtBaseline`, `writeDebtBaseline`, `freezeDebtEntry`, `debtKey`). Legacy frozen breaches are excluded from blocking violations (`frozenViolations`), new breaches fail, and resolved baseline entries are reported in `resolvedDebt`.
+  - [x] Implemented **transitive edge detection** (`findTransitivePath` BFS) and **Tarjan's SCC algorithm** (`findCycles`) for `no_cycles`, plus `computeNodeMetrics()` (`fanIn`, `fanOut`, `coupling`, `inCycle`).
+  - [x] Added **diagram-to-code staleness detection** (`findStaleDiagramEdges`) emitting `stale_diagram_edge` warnings in full-repo audits.
+  - [x] Added Mermaid `subgraph` and C4 `System_Boundary`/`Container_Boundary`/`Component_Boundary`/`Enterprise_Boundary` logical group parsing in `src/architecture/diagramParser.ts`.
 
 ### 2.3 Deterministic Reverse Architecture Diagram Generator
 - **Tasks:**
-  - [ ] Add command `Intent Contract: Generate Architecture Diagram from Code` + CLI `intent-contract arch init [--format mermaid|drawio] [--depth 2]`.
-  - [ ] Build the real module dependency graph deterministically (zero LLM) from imports across JS/TS, Python, Go, Java, Kotlin, C#, and Rust.
-  - [ ] Emit a clean `.mmd` or `.drawio` file with inline `[glob/**]` tags and suggested `layers` config in `.intent/policy.yaml`.
+  - [x] Added VS Code command `intentContract.archInit` (`Intent Contract: Generate Architecture Diagram from Code`) and CLI `intent-contract arch init [--format mermaid|drawio] [--depth 2] [--output <path>]`.
+  - [x] Created `src/architecture/generator.ts` building the module dependency graph deterministically (zero LLM) reusing shared import extractors/resolvers across JS/TS, Python, Go, Java, Kotlin, C#, and newly added Rust (`use crate::/super::/self::` and `mod`).
+  - [x] Emits clean `.mmd` or `.drawio` files with inline `[glob/**]` tags (verified round-tripping through `parseArchitectureDiagram`) plus `suggestedLayers`.
 
 ### 2.4 Monorepo, Public API & Schema Stability Guards
 - **Tasks:**
-  - [ ] Auto-detect workspaces (`pnpm-workspace.yaml`, `package.json#workspaces`, `nx.json`, `turbo.json`, `go.work`, Cargo workspace) and enforce cross-package boundaries.
-  - [ ] Add **Public API Contract Detector** (`src/detectors/apiContract.ts`):
-    - Detect breaking removal/narrowing of exported TS/JS functions, classes, and interfaces (via TS Compiler API).
-    - Detect breaking removals in OpenAPI/Swagger (`*.openapi.ya?ml`), GraphQL (`*.graphql`), and Protobuf (`*.proto`).
-  - [ ] Add **Database Migration Guard** (`src/detectors/migrations.ts`): flag destructive `DROP TABLE`, `DROP COLUMN`, `TRUNCATE`, or missing rollback patterns in `*.sql`, `migrations/**`, `alembic/**`, and `prisma/schema.prisma`.
-  - [ ] Expand `src/detectors/highRisk.ts` with named risk packs (`ci_cd`, `secrets`, `iac`, `containers`, `migrations`, `api_schemas`, `agent_configs`).
-  - [ ] Expand `src/detectors/dependencies.ts` with `package.json#scripts` change checks (especially `"test"`, `"build"`, `"lint"`, `"deploy"`), allowlists, banned lists, and license checks (from `node_modules/*/package.json` when available locally).
+  - [x] Created `src/detectors/monorepo.ts` (`detectMonorepoWorkspaces`) auto-detecting `pnpm-workspace.yaml`, `package.json#workspaces`, `nx.json`, `turbo.json`, `go.work`, and `Cargo.toml` `[workspace]`.
+  - [x] Created **Public API Contract Detector** (`src/detectors/apiContract.ts`, enabled via `forbid: [api_breaking_changes]`):
+    - Detects breaking removal/narrowing of exported TS/JS functions (including added required params), classes, interfaces (members), and enums (members) via TS Compiler API.
+    - Detects breaking removals in OpenAPI (`*.openapi.ya?ml`), GraphQL (`*.graphql`), and Protobuf (`*.proto`, including field tag changes).
+  - [x] Created **Database Migration Guard** (`src/detectors/migrations.ts`, enabled via `forbid: [destructive_migrations]`): flags `DROP TABLE`, `DROP COLUMN`, `TRUNCATE`, `op.drop_table`/`op.drop_column`, `dropTable`/`dropColumn`, and SQL DDL files missing a `-- down` / rollback marker.
+  - [x] Expanded `src/detectors/highRisk.ts` with named risk packs (`ci_cd`, `secrets`, `iac`, `containers`, `migrations`, `api_schemas`, `agent_configs`) while preserving default v1 behavior when `high_risk.packs` is omitted.
+  - [x] Expanded `src/detectors/dependencies.ts` with `mode` (`forbid_all_changes`, `allowlist`, `policy`), `allowed_packages`, `banned_packages`, `forbid_script_changes`, and offline `detectDeniedLicenses()` reading local `node_modules/*/package.json`.
 
 ### 2.5 Granular Waivers, Ownership & SARIF Export
 - **Tasks:**
-  - [ ] Enforce `exceptions.waivable_rules`, `non_waivable_rules`, and `require_ticket_pattern` inside `ContractEngine.addWaiver()` and during verification.
-  - [ ] Add optional **Git-tracked PR Waiver Files** (`.intent/waivers/<id>.yaml`) requiring CODEOWNERS review in CI instead of easily forged gitignored `.intent/waivers.json`.
-  - [ ] Add `--format sarif` output to CLI (`src/cli/index.ts`) producing valid SARIF 2.1.0 for GitHub Code Scanning / Security tab, Azure DevOps, and GitLab.
+  - [x] Enforced `exceptions.waivable_rules`, `non_waivable_rules`, `require_ticket_pattern`, and `require_approver_codeowners` inside `validateWaiverAgainstPolicy()`, `filterActiveFindings()`, `verifyIntentContract()`, and `ContractEngine.addWaiver()`.
+  - [x] Added **Git-tracked PR Waiver Files** (`.intent/waivers/<id>.yaml`) loaded in `readWaivers()` and written by `writePrWaiver()` when `require_approver_codeowners` is enabled.
+  - [x] Added `src/cli/sarif.ts` and `--format sarif` output on CLI `check` and `audit` producing valid SARIF 2.1.0.
 
 ### 2.6 Architecture Inspector v2 (Incremental & Interactive)
 - **Tasks:**
-  - [ ] Convert `src/ui/architectureInspector.ts` to static HTML + `postMessage` state updates (preserving zoom, pan, selected node, and filters across re-checks).
-  - [ ] Click any node or edge to open a **Detail Drawer**: inbound/outbound imports, exact file:line list, fan-in/fan-out, coupling score, cycle badge, and one-click "Jump to Line" / "Freeze as Legacy Debt" / "Add Allowed Edge to Draft Policy".
-  - [ ] Toggle views: **Live Drift Overlay**, **Dependency Matrix (DSM)**, **Cycles**, **Stale Diagram Edges**, **Debt Burn-Down**.
-  - [ ] Fix Mermaid rendering edge case: support light/dark VS Code theme switching dynamically (`vscode.window.onDidChangeActiveColorTheme`).
+  - [x] Converted `src/ui/architectureInspector.ts` to static shell HTML + incremental `postMessage` (`updateState`) preserving zoom, active tab, and selected node across re-checks (strict CSP + nonces + DOM `textContent` construction, zero unsafe `innerHTML`).
+  - [x] Added interactive **Detail Drawer** on clicking a node: inbound/outbound edges, fan-in/fan-out, coupling score, cycle badge, mapped globs, plus violation actions (`Jump`, `Freeze Debt`, `Copy Edge`, `Revert`).
+  - [x] Added view tabs: **Live Drift Overlay**, **Dependency Matrix (DSM)**, **Cycles**, **Stale Edges**, and **Debt Burn-Down**.
+  - [x] Added dynamic light/dark VS Code theme switching via `vscode.window.onDidChangeActiveColorTheme` (`setTheme` message).
 
 ---
 

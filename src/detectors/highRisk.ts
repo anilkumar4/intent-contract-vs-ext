@@ -1,6 +1,6 @@
 import path from "node:path";
 import picomatch from "picomatch";
-import type { Contract, Finding, FileChange } from "./types";
+import type { Contract, Finding, FileChange, HighRiskPack } from "./types";
 import { makeFinding } from "./finding";
 import { isLockfile } from "./dependencies";
 import { changedLine, diffEvidence } from "./diffEvidence";
@@ -38,29 +38,72 @@ export function highRiskRule(file: string, contract?: Contract): string | undefi
     return "custom_high_risk";
   }
 
-  if (normalized.startsWith(".github/workflows/")) return "ci_workflow";
-  if (normalized === ".github/CODEOWNERS" || normalized === "CODEOWNERS" || normalized === "docs/CODEOWNERS") return "codeowners";
-  if (normalized.startsWith(".github/actions/") || /^\.github\/.*action\.ya?ml$/i.test(normalized)) return "ci_workflow";
-  if (normalized === ".github/dependabot.yml" || normalized === ".github/dependabot.yaml") return "dependabot";
-  if (normalized === ".gitlab-ci.yml") return "gitlab_ci";
-  if (basename === "Jenkinsfile" || basename.startsWith("Jenkinsfile.")) return "jenkins_ci";
-  if (normalized === "azure-pipelines.yml" || normalized === "azure-pipelines.yaml") return "azure_pipelines";
-  if (normalized.startsWith(".circleci/")) return "circleci";
-  if (basename.endsWith(".tf") || basename.endsWith(".tfvars") || basename.endsWith(".tfvars.json")) return "terraform";
-  if (basename.endsWith(".bicep")) return "bicep";
-  if (normalized.startsWith("k8s/") || normalized.startsWith("kubernetes/") || /\.(?:k8s|kubernetes)\.ya?ml$/i.test(basename)) return "kubernetes";
-  if (basename === ".npmrc") return "npmrc";
-  if (normalized === ".vscode/tasks.json") return "vscode_tasks";
-  if (normalized === ".vscode/settings.json") return "vscode_settings";
-  if (normalized.startsWith(".husky/")) return "git_hooks";
-  if (normalized === ".mcp.json" || normalized === ".cursor/mcp.json" || normalized === ".vscode/mcp.json") return "mcp_config";
-  if (normalized.startsWith(".cursor/rules/") || normalized.endsWith(".mdc")) return "agent_rules";
-  if (normalized === "CLAUDE.md" || normalized === "AGENTS.md" || normalized === ".github/copilot-instructions.md") return "agent_instructions";
-  if (normalized === ".cursorrules") return "agent_rules";
-  if (normalized.startsWith(".agents/")) return "agent_config";
-  if (normalized.split("/").some((part) => part.startsWith(".env"))) return "environment_file";
-  if (/^Dockerfile/i.test(basename)) return "dockerfile";
-  if (/^docker-compose/i.test(basename)) return "docker_compose";
-  if (isLockfile(normalized)) return "lockfile";
-  return undefined;
+  const packs = contract?.high_risk?.packs;
+  if (packs && packs.length > 0) {
+    for (const pack of packs) {
+      const rule = matchHighRiskPack(normalized, basename, pack);
+      if (rule) return rule;
+    }
+    return undefined;
+  }
+
+  // Default v1 behavior when high_risk.packs is omitted: check all built-in rules (except opt-in migrations/api_schemas).
+  return matchHighRiskPack(normalized, basename, "ci_cd")
+    ?? matchHighRiskPack(normalized, basename, "secrets")
+    ?? matchHighRiskPack(normalized, basename, "iac")
+    ?? matchHighRiskPack(normalized, basename, "containers")
+    ?? matchHighRiskPack(normalized, basename, "agent_configs")
+    ?? (isLockfile(normalized) ? "lockfile" : undefined);
+}
+
+function matchHighRiskPack(normalized: string, basename: string, pack: HighRiskPack): string | undefined {
+  switch (pack) {
+    case "ci_cd":
+      if (normalized.startsWith(".github/workflows/")) return "ci_workflow";
+      if (normalized === ".github/CODEOWNERS" || normalized === "CODEOWNERS" || normalized === "docs/CODEOWNERS") return "codeowners";
+      if (normalized.startsWith(".github/actions/") || /^\.github\/.*action\.ya?ml$/i.test(normalized)) return "ci_workflow";
+      if (normalized === ".github/dependabot.yml" || normalized === ".github/dependabot.yaml") return "dependabot";
+      if (normalized === ".gitlab-ci.yml") return "gitlab_ci";
+      if (basename === "Jenkinsfile" || basename.startsWith("Jenkinsfile.")) return "jenkins_ci";
+      if (normalized === "azure-pipelines.yml" || normalized === "azure-pipelines.yaml") return "azure_pipelines";
+      if (normalized.startsWith(".circleci/")) return "circleci";
+      if (normalized.startsWith(".husky/")) return "git_hooks";
+      if (basename === ".npmrc") return "npmrc";
+      if (normalized === ".vscode/tasks.json") return "vscode_tasks";
+      if (normalized === ".vscode/settings.json") return "vscode_settings";
+      return undefined;
+    case "secrets":
+      if (normalized.split("/").some((part) => part.startsWith(".env"))) return "environment_file";
+      if (/\.(?:pem|key|p12|pfx|jks|keystore)$/i.test(basename)) return "secret_material";
+      if (/(?:^|\/)(?:secrets?|credentials?)(?:\.|\/)/i.test(normalized)) return "secret_file";
+      return undefined;
+    case "iac":
+      if (basename.endsWith(".tf") || basename.endsWith(".tfvars") || basename.endsWith(".tfvars.json")) return "terraform";
+      if (basename.endsWith(".bicep")) return "bicep";
+      if (normalized.startsWith("k8s/") || normalized.startsWith("kubernetes/") || /\.(?:k8s|kubernetes)\.ya?ml$/i.test(basename)) return "kubernetes";
+      if (normalized.startsWith("helm/") || basename === "Chart.yaml") return "helm";
+      if (normalized.startsWith("infra/") || normalized.startsWith("pulumi/")) return "iac_config";
+      return undefined;
+    case "containers":
+      if (/^Dockerfile/i.test(basename)) return "dockerfile";
+      if (/^docker-compose/i.test(basename)) return "docker_compose";
+      if (basename === "compose.yml" || basename === "compose.yaml") return "docker_compose";
+      return undefined;
+    case "migrations":
+      if (/\.sql$/i.test(basename)) return "migration_sql";
+      if (/(?:^|\/)(?:migrations|alembic|db\/migrate|flyway|liquibase)\//i.test(normalized)) return "migration_file";
+      if (basename === "schema.prisma") return "prisma_schema";
+      return undefined;
+    case "api_schemas":
+      if (/(?:^|\.)(?:openapi|swagger)\.ya?ml$/i.test(basename) || /(?:^|\.)(?:openapi|swagger)\.json$/i.test(basename)) return "openapi_schema";
+      if (/\.(?:graphql|gql)$/i.test(basename)) return "graphql_schema";
+      if (/\.proto$/i.test(basename)) return "proto_schema";
+      return undefined;
+    case "agent_configs":
+      if (normalized === ".mcp.json" || normalized === ".cursor/mcp.json" || normalized === ".vscode/mcp.json") return "mcp_config";
+      if (normalized.startsWith(".cursor/rules/") || normalized.endsWith(".mdc") || normalized === ".cursorrules") return "agent_rules";
+      if (normalized === "CLAUDE.md" || normalized === "AGENTS.md" || normalized === ".github/copilot-instructions.md") return "agent_instructions";
+      if (normalized.startsWith(".agents/")) return "agent_config";
+      return undefined;
+  }
 }

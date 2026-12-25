@@ -12,12 +12,15 @@ interface SymbolRange {
 
 export function detectSymbolScope(changes: FileChange[], contract: Contract): Finding[] {
   const allowedSymbols = new Set((contract.scope.modify_symbols ?? []).map((name) => name.trim()).filter(Boolean));
-  if (allowedSymbols.size === 0) return [];
+  const readOnlySymbols = new Set((contract.scope.read_only_symbols ?? []).map((name) => name.trim()).filter(Boolean));
+  if (allowedSymbols.size === 0 && readOnlySymbols.size === 0) return [];
   const findings: Finding[] = [];
 
   for (const change of changes) {
     const file = (change.newFile ?? change.file).replace(/\\/g, "/");
-    if (!matchesAny(file, contract.scope.modify) || !/\.(?:js|jsx|ts|tsx|py)$/i.test(file)) continue;
+    if (!/\.(?:js|jsx|ts|tsx|py)$/i.test(file)) continue;
+    const inModifyScope = matchesAny(file, contract.scope.modify);
+    if (!inModifyScope && readOnlySymbols.size === 0) continue;
 
     const touched = new Map<string, { line: number; evidence: string }>();
     if (change.beforeContent !== undefined) {
@@ -36,14 +39,25 @@ export function detectSymbolScope(changes: FileChange[], contract: Contract): Fi
     }
 
     for (const [name, evidence] of touched) {
-      if (isSymbolAllowed(name, file, allowedSymbols)) continue;
-      findings.push(makeFinding(
-        "symbol_scope", file, "symbol_not_allowed", evidence.evidence, "error",
-        `Changed symbol "${name}" is not listed in scope.modify_symbols`,
-        evidence.line,
-        `Revert changes to ${name} or add it to scope.modify_symbols after obtaining approval to expand the symbol scope.`,
-        name
-      ));
+      if (readOnlySymbols.size > 0 && isSymbolAllowed(name, file, readOnlySymbols)) {
+        findings.push(makeFinding(
+          "symbol_scope", file, "read_only_symbol", evidence.evidence, "error",
+          `Protected symbol "${name}" is marked read-only by policy (scope.read_only_symbols)`,
+          evidence.line,
+          `Revert changes to read-only symbol "${name}".`,
+          `ro:${name}`
+        ));
+        continue;
+      }
+      if (inModifyScope && allowedSymbols.size > 0 && !isSymbolAllowed(name, file, allowedSymbols)) {
+        findings.push(makeFinding(
+          "symbol_scope", file, "symbol_not_allowed", evidence.evidence, "error",
+          `Changed symbol "${name}" is not listed in scope.modify_symbols`,
+          evidence.line,
+          `Revert changes to ${name} or add it to scope.modify_symbols after obtaining approval to expand the symbol scope.`,
+          name
+        ));
+      }
     }
   }
 

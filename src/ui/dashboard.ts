@@ -411,7 +411,7 @@ export class MissionControlDashboardPanel {
       <div class="card-value" style="color: ${archFindings.length === 0 ? "var(--success)" : "var(--danger)"};">
         ${archFindings.length === 0 ? "✅ 0 Drift" : `⚠️ ${archFindings.length} Violations`}
       </div>
-      <div class="card-hint">${escapeHtml(ctx.contract?.architecture ? ctx.contract.architecture.diagram : "Diagram policy disabled")}</div>
+      <div class="card-hint">${escapeHtml(ctx.contract?.architecture ? (ctx.contract.architecture.diagram ?? "Layered policy") : "Diagram policy disabled")}</div>
     </div>
   </div>
 

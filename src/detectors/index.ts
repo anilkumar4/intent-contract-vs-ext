@@ -1,7 +1,9 @@
 import picomatch from "picomatch";
 import type { Contract, Finding, ParsedDiff } from "./types";
-import { detectDependencies } from "./dependencies";
+import { detectApiBreakingChanges } from "./apiContract";
+import { detectDeniedLicenses, detectDependencies } from "./dependencies";
 import { detectHighRiskFiles } from "./highRisk";
+import { detectDestructiveMigrations } from "./migrations";
 import { detectScope } from "./scope";
 import { detectSymbolScope } from "./symbolScope";
 import { detectTautologicalTests } from "./tautologicalTests";
@@ -46,6 +48,7 @@ export function detectFindings(diff: ParsedDiff, contract: Contract): Finding[] 
     ...detectSymbolScope(effectiveChanges, contract),
     ...detectDependencies(effectiveChanges, contract),
     ...detectHighRiskFiles(effectiveChanges, contract),
+    ...detectDestructiveMigrations(effectiveChanges, contract),
     ...(contract.forbid.includes("test_weakening") ? [
       ...detectTestWeakening(effectiveChanges),
       ...detectTautologicalTests(effectiveChanges)
@@ -63,9 +66,18 @@ export async function detectFindingsForWorkspaceDetailed(
   contractFile?: string,
   resolutionRoot = root
 ): Promise<DetailedWorkspaceDetection> {
-  const architectureAnalysis = await analyzeArchitectureDrift(root, policyTree, diff, contract, contractFile, resolutionRoot);
+  const effectiveChanges = diff.changes.filter((change) =>
+    !isPureAgentSyncChange(change.newFile ?? change.file, change.status, change.beforeContent, change.afterContent, contract)
+  );
+  const [architectureAnalysis, apiFindings, licenseFindings] = await Promise.all([
+    analyzeArchitectureDrift(root, policyTree, diff, contract, contractFile, resolutionRoot),
+    detectApiBreakingChanges(effectiveChanges, contract),
+    detectDeniedLicenses(resolutionRoot, effectiveChanges, contract)
+  ]);
   const findings = [
     ...detectFindings(diff, contract),
+    ...applyContractPolicyAdjustments(apiFindings, contract),
+    ...applyContractPolicyAdjustments(licenseFindings, contract),
     ...applyContractPolicyAdjustments(architectureAnalysis.findings, contract)
   ];
   const deduped = [...new Map(findings.map((finding) => [finding.id, finding])).values()]

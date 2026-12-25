@@ -4,24 +4,62 @@ import picomatch from "picomatch";
 import type * as ts from "typescript";
 import { parseArchitectureDiagram } from "../architecture/diagramParser";
 import type { ArchitectureGraph, DirectedArchitectureEdge } from "../architecture/diagramParser";
-import { gitBuffer } from "../git/cli";
+import {
+  buildAdjacencyMap,
+  computeNodeMetrics,
+  debtKey,
+  findCycles,
+  findStaleDiagramEdges,
+  findTransitivePath,
+  readDebtBaseline,
+  type ArchDebtEntry,
+  type NodeMetrics
+} from "../architecture/graphAnalysis";
+import { gitBuffer, gitText } from "../git/cli";
 import { toRepoPath } from "../util/paths";
 import { makeFinding } from "./finding";
 import type { Contract, Finding, ParsedDiff } from "./types";
 
 const MAX_DIAGRAM_BYTES = 5 * 1024 * 1024;
+const MAX_AUDIT_FILE_BYTES = 1 * 1024 * 1024;
 const JS_EXTENSIONS = new Set([".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs"]);
 const JVM_EXTENSIONS = new Set([".java", ".kt"]);
 const CSHARP_EXTENSIONS = new Set([".cs"]);
-const SOURCE_EXTENSIONS = new Set([...JS_EXTENSIONS, ".py", ".go", ...JVM_EXTENSIONS, ...CSHARP_EXTENSIONS]);
+const RUST_EXTENSIONS = new Set([".rs"]);
+export const SOURCE_EXTENSIONS = new Set([
+  ...JS_EXTENSIONS, ".py", ".go", ...JVM_EXTENSIONS, ...CSHARP_EXTENSIONS, ...RUST_EXTENSIONS
+]);
 
-interface ImportRef { specifier: string; line: number; fallbackSpecifier?: string }
+export interface ImportRef { specifier: string; line: number; fallbackSpecifier?: string }
 interface Mapping { nodeId: string; patterns: string[] }
-export interface ArchitectureViolation {
-  sourceNode: string; targetNode: string; sourceFile: string; targetFile: string; line: number;
+
+export interface ResolvedImportEdge {
+  sourceFile: string;
+  targetFile: string;
+  line: number;
+  specifier: string;
 }
+
+export interface ArchitectureViolation {
+  sourceNode: string;
+  targetNode: string;
+  sourceFile: string;
+  targetFile: string;
+  line: number;
+  rule?: string;
+}
+
 export interface ArchitectureAnalysis {
-  graph: ArchitectureGraph; findings: Finding[]; violations: ArchitectureViolation[];
+  graph: ArchitectureGraph;
+  findings: Finding[];
+  violations: ArchitectureViolation[];
+  observedEdges?: DirectedArchitectureEdge[];
+  fileEdges?: ResolvedImportEdge[];
+  cycles?: string[][];
+  staleEdges?: DirectedArchitectureEdge[];
+  metrics?: Map<string, NodeMetrics>;
+  frozenViolations?: ArchitectureViolation[];
+  resolvedDebt?: ArchDebtEntry[];
 }
 
 export async function detectArchitectureDrift(
@@ -43,61 +81,140 @@ export async function analyzeArchitectureDrift(
   contractFile = ".intent/contract.yaml",
   resolutionRoot = root
 ): Promise<ArchitectureAnalysis> {
-  const empty = (): ArchitectureAnalysis => ({ graph: { nodes: new Map(), allowedEdges: new Set() }, findings: [], violations: [] });
-  const result = empty();
   const architecture = contract.architecture;
-  if (!architecture || !contract.forbid.includes("architecture_drift")) return result;
-
-  const diagramPath = safeDiagramPath(architecture.diagram);
-  if (!diagramPath) {
-    result.findings.push(warning(architecture.diagram, "diagram_path", "Architecture diagram path must stay inside the repository."));
-    return result;
+  if (!architecture || !contract.forbid.includes("architecture_drift")) {
+    return emptyAnalysis();
   }
-  try {
-    const blob = await gitBuffer(root, ["cat-file", "blob", policyTree + ":" + diagramPath]);
-    if (blob.byteLength > MAX_DIAGRAM_BYTES) throw new Error("diagram exceeds 5 MiB");
-    result.graph = parseArchitectureDiagram(architecture.diagram, blob.toString("utf8"));
-  } catch (error) {
-    result.findings.push(warning(diagramPath, "diagram_unavailable", "Could not read or parse architecture diagram from the policy baseline: " + errorText(error)));
-    return result;
-  }
-  if (!result.graph.nodes.size) {
-    result.findings.push(warning(diagramPath, "diagram_empty", "Architecture diagram contains no recognized nodes."));
-    return result;
-  }
-
-  const mappingResult = buildMappings(result.graph, architecture.node_mappings);
-  result.findings.push(...mappingResult.warnings.map((message) => warning(contractFile, "node_mapping", message)));
-  const warningMessages = new Set(result.findings.map((finding) => finding.message));
-  const typescript = await import("typescript");
-  const compilerOptions = await loadCompilerOptions(resolutionRoot, typescript);
-  const goModule = await loadGoModule(resolutionRoot);
-
+  const files: Array<{ file: string; content: string }> = [];
   for (const change of diff.changes) {
     if (change.status !== "M" && change.status !== "A" && change.status !== "R") continue;
     const sourcePath = change.newFile ?? change.file;
     const extension = path.extname(sourcePath).toLowerCase();
     if (change.afterContent === undefined || !SOURCE_EXTENSIONS.has(extension)) continue;
-    const imports = JS_EXTENSIONS.has(extension)
-      ? collectJsImports(sourcePath, change.afterContent, typescript)
-      : extension === ".py"
-        ? collectPythonImports(change.afterContent)
-        : extension === ".go"
-          ? collectGoImports(change.afterContent)
-          : JVM_EXTENSIONS.has(extension)
-            ? collectJvmImports(change.afterContent, extension)
-            : collectCsharpImports(change.afterContent);
+    files.push({ file: sourcePath, content: change.afterContent });
+  }
+  return evaluateArchitectureFiles(root, policyTree, files, contract, contractFile, resolutionRoot, false);
+}
+
+/**
+ * Full-repository architecture audit scanning all tracked source files (not just git diff).
+ */
+export async function auditArchitecture(
+  root: string,
+  policyTree: string,
+  contract: Contract,
+  contractFile = ".intent/policy.yaml",
+  resolutionRoot = root
+): Promise<ArchitectureAnalysis> {
+  if (!contract.architecture) {
+    return emptyAnalysis();
+  }
+  const raw = await gitText(root, ["ls-files", "-z"]).catch(() => "");
+  const tracked = raw.split("\0").map((entry) => entry.trim()).filter(Boolean);
+  const files: Array<{ file: string; content: string }> = [];
+  for (const repoFile of tracked) {
+    const extension = path.extname(repoFile).toLowerCase();
+    if (!SOURCE_EXTENSIONS.has(extension)) continue;
+    const normalized = repoFile.replace(/\\/g, "/");
+    if (normalized.split("/").some((part) => part === "node_modules" || part === "dist" || part === "out" || part === ".git")) {
+      continue;
+    }
+    try {
+      const abs = path.join(resolutionRoot, repoFile);
+      const stat = await fs.stat(abs);
+      if (!stat.isFile() || stat.size > MAX_AUDIT_FILE_BYTES) continue;
+      const content = await fs.readFile(abs, "utf8");
+      files.push({ file: normalized, content });
+    } catch {
+      continue;
+    }
+  }
+  return evaluateArchitectureFiles(root, policyTree, files, contract, contractFile, resolutionRoot, true);
+}
+
+export async function evaluateArchitectureFiles(
+  root: string,
+  policyTree: string,
+  files: Array<{ file: string; content: string }>,
+  contract: Contract,
+  contractFile: string,
+  resolutionRoot: string,
+  isFullRepoAudit: boolean
+): Promise<ArchitectureAnalysis> {
+  const result = emptyAnalysis();
+  const architecture = contract.architecture;
+  if (!architecture) return result;
+
+  // Build graph from diagram, layers, or both (hybrid).
+  if (architecture.diagram) {
+    const diagramPath = safeDiagramPath(architecture.diagram);
+    if (!diagramPath) {
+      result.findings.push(warning(architecture.diagram, "diagram_path", "Architecture diagram path must stay inside the repository."));
+      return result;
+    }
+    try {
+      const blob = await gitBuffer(root, ["cat-file", "blob", policyTree + ":" + diagramPath]);
+      if (blob.byteLength > MAX_DIAGRAM_BYTES) throw new Error("diagram exceeds 5 MiB");
+      result.graph = parseArchitectureDiagram(architecture.diagram, blob.toString("utf8"));
+    } catch (error) {
+      result.findings.push(warning(diagramPath, "diagram_unavailable", "Could not read or parse architecture diagram from the policy baseline: " + errorText(error)));
+      return result;
+    }
+  }
+
+  // Merge layer definitions into graph nodes and allowed edges.
+  if (architecture.layers && architecture.layers.length > 0) {
+    for (const layer of architecture.layers) {
+      if (!result.graph.nodes.has(layer.name)) {
+        result.graph.nodes.set(layer.name, {
+          id: layer.name,
+          label: layer.name,
+          globs: [...layer.globs]
+        });
+      } else {
+        const existing = result.graph.nodes.get(layer.name)!;
+        existing.globs = [...new Set([...existing.globs, ...layer.globs])];
+      }
+      for (const target of layer.can_depend_on ?? []) {
+        result.graph.allowedEdges.add(`${layer.name}->${target}` as DirectedArchitectureEdge);
+      }
+    }
+  }
+
+  if (!result.graph.nodes.size) {
+    result.findings.push(warning(architecture.diagram ?? contractFile, "diagram_empty", "Architecture configuration contains no recognized nodes or layers."));
+    return result;
+  }
+
+  const mappingResult = buildMappings(result.graph, architecture.node_mappings ?? {});
+  result.findings.push(...mappingResult.warnings.map((message) => warning(contractFile, "node_mapping", message)));
+  const warningMessages = new Set(result.findings.map((finding) => finding.message));
+
+  const typescript = await import("typescript");
+  const compilerOptions = await loadCompilerOptions(resolutionRoot, typescript);
+  const goModule = await loadGoModule(resolutionRoot);
+
+  const observedEdgeSet = new Set<DirectedArchitectureEdge>();
+  const fileEdges: ResolvedImportEdge[] = [];
+  const edgeWitness = new Map<DirectedArchitectureEdge, ResolvedImportEdge>();
+  const candidateViolations: Array<{ finding: Finding; violation: ArchitectureViolation; debtEntry: ArchDebtEntry }> = [];
+
+  for (const item of files) {
+    const sourcePath = item.file.replace(/\\/g, "/");
+    const imports = extractImportsForFile(sourcePath, item.content, typescript);
     if (!imports.length) continue;
     const sourceNode = matchNode(sourcePath, mappingResult.mappings);
 
     for (const imported of imports) {
-      const resolved = JS_EXTENSIONS.has(extension)
-        ? await resolveJs(resolutionRoot, sourcePath, imported.specifier, compilerOptions, typescript)
-        : extension === ".py"
-          ? await resolvePython(resolutionRoot, sourcePath, imported.specifier, imported.fallbackSpecifier)
-          : extension === ".go"
-            ? await resolveGo(resolutionRoot, sourcePath, imported.specifier, goModule)
-            : await resolveJvmOrCsharp(resolutionRoot, sourcePath, imported.specifier);
+      const resolved = await resolveImportForFile(
+        resolutionRoot,
+        sourcePath,
+        imported.specifier,
+        imported.fallbackSpecifier,
+        compilerOptions,
+        goModule,
+        typescript
+      );
       if (resolved.issue) {
         if (!warningMessages.has(resolved.issue)) {
           warningMessages.add(resolved.issue);
@@ -106,44 +223,256 @@ export async function analyzeArchitectureDrift(
         continue;
       }
       if (!resolved.internal || !resolved.targetPath) continue;
+      const witness: ResolvedImportEdge = {
+        sourceFile: sourcePath,
+        targetFile: resolved.targetPath,
+        line: imported.line,
+        specifier: imported.specifier
+      };
+      fileEdges.push(witness);
+
       const targetNode = matchNode(resolved.targetPath, mappingResult.mappings);
       const mappingIssue = sourceNode.issue ?? targetNode.issue;
       if (mappingIssue) {
-        if (!warningMessages.has(mappingIssue)) {
+        if (!isFullRepoAudit && !warningMessages.has(mappingIssue)) {
           warningMessages.add(mappingIssue);
           result.findings.push(warning(sourcePath, "node_mapping", mappingIssue, imported.line));
         }
         continue;
       }
       if (!sourceNode.nodeId || !targetNode.nodeId || sourceNode.nodeId === targetNode.nodeId) continue;
+
       const sourceId = sourceNode.nodeId;
       const targetId = targetNode.nodeId;
-      const edge = (sourceId + "->" + targetId) as DirectedArchitectureEdge;
-      if (result.graph.allowedEdges.has(edge)) continue;
+      const edge = `${sourceId}->${targetId}` as DirectedArchitectureEdge;
+      observedEdgeSet.add(edge);
+      if (!edgeWitness.has(edge)) edgeWitness.set(edge, witness);
 
-      const sourceLabel = result.graph.nodes.get(sourceId)?.label ?? sourceId;
-      const targetLabel = result.graph.nodes.get(targetId)?.label ?? targetId;
-      const outgoing = [...result.graph.allowedEdges]
-        .filter((value) => value.startsWith(sourceId + "->"))
-        .map((value) => result.graph.nodes.get(value.slice(sourceId.length + 2))?.label ?? value.slice(sourceId.length + 2));
-      const allowed = [...new Set(outgoing)].sort().join(", ") || "none";
-      const tick = "\x60";
-      const message = "Architectural Drift: Module " + tick + sourceLabel + tick + " (" + tick + sourcePath + tick +
-        ") imports from " + tick + targetLabel + tick + " (" + tick + resolved.targetPath + tick +
-        "), which violates " + tick + architecture.diagram + tick + " (allowed outgoing dependencies from " +
-        tick + sourceLabel + tick + ": " + tick + allowed + tick + ").";
-      const detail: ArchitectureViolation = {
-        sourceNode: sourceId, targetNode: targetId,
-        sourceFile: sourcePath, targetFile: resolved.targetPath, line: imported.line
-      };
-      result.findings.push(makeFinding(
-        "architecture_drift", sourcePath, "unlisted_edge", JSON.stringify(detail), "error", message, imported.line,
-        "Add an explicit " + sourceLabel + " → " + targetLabel + " arrow to the baseline diagram, or remove the import.",
-        `${sourceId}->${targetId}:${resolved.targetPath}`
-      ));
-      result.violations.push(detail);
+      // 1. Direct forbid_edges check (applies in BOTH deny_unlisted_edges and allow_unless_forbidden).
+      const directForbidden = (architecture.forbid_edges ?? []).find((rule) =>
+        !rule.transitive && matchesNodeOrPath(sourceId, sourcePath, rule.from) && matchesNodeOrPath(targetId, resolved.targetPath!, rule.to)
+      );
+      if (directForbidden) {
+        const reasonSuffix = directForbidden.reason ? ` (${directForbidden.reason})` : "";
+        const message = `Architectural Drift: Forbidden dependency \`${sourceId}\` (\`${sourcePath}\`) → \`${targetId}\` (\`${resolved.targetPath}\`)${reasonSuffix}.`;
+        const detail: ArchitectureViolation = {
+          sourceNode: sourceId,
+          targetNode: targetId,
+          sourceFile: sourcePath,
+          targetFile: resolved.targetPath,
+          line: imported.line,
+          rule: "forbidden_edge"
+        };
+        candidateViolations.push({
+          violation: detail,
+          debtEntry: { rule: "forbidden_edge", sourceNode: sourceId, targetNode: targetId, sourceFile: sourcePath, targetFile: resolved.targetPath },
+          finding: makeFinding(
+            "architecture_drift", sourcePath, "forbidden_edge", JSON.stringify(detail), "error", message, imported.line,
+            "Remove this forbidden import or update the architecture policy.",
+            `${sourceId}->${targetId}:${resolved.targetPath}`
+          )
+        });
+      }
+
+      // 2. public_api_only check: imports crossing into another node must target entry files.
+      if (architecture.rules?.public_api_only?.enabled) {
+        const entryFiles = new Set(architecture.rules.public_api_only.entry_files.map((e) => e.toLowerCase()));
+        const targetBase = path.posix.basename(resolved.targetPath).toLowerCase();
+        if (!entryFiles.has(targetBase)) {
+          const message = `Public API Violation: \`${sourcePath}\` bypasses \`${targetId}\` public entrypoint and imports internal file \`${resolved.targetPath}\` (allowed entry files: ${[...entryFiles].join(", ")}).`;
+          const detail: ArchitectureViolation = {
+            sourceNode: sourceId,
+            targetNode: targetId,
+            sourceFile: sourcePath,
+            targetFile: resolved.targetPath,
+            line: imported.line,
+            rule: "public_api_bypass"
+          };
+          candidateViolations.push({
+            violation: detail,
+            debtEntry: { rule: "public_api_bypass", sourceNode: sourceId, targetNode: targetId, sourceFile: sourcePath, targetFile: resolved.targetPath },
+            finding: makeFinding(
+              "architecture_drift", sourcePath, "public_api_bypass", JSON.stringify(detail), "error", message, imported.line,
+              `Import from a public entrypoint (${[...entryFiles].join(", ")}) of "${targetId}" instead.`,
+              `${sourceId}=>${targetId}:${resolved.targetPath}`
+            )
+          });
+        }
+      }
+
+      // 3. Default policy check (only reject unlisted edges in strict deny_unlisted_edges mode).
+      if (architecture.default_policy === "deny_unlisted_edges" && !result.graph.allowedEdges.has(edge)) {
+        const sourceLabel = result.graph.nodes.get(sourceId)?.label ?? sourceId;
+        const targetLabel = result.graph.nodes.get(targetId)?.label ?? targetId;
+        const outgoing = [...result.graph.allowedEdges]
+          .filter((value) => value.startsWith(sourceId + "->"))
+          .map((value) => result.graph.nodes.get(value.slice(sourceId.length + 2))?.label ?? value.slice(sourceId.length + 2));
+        const allowed = [...new Set(outgoing)].sort().join(", ") || "none";
+        const refLabel = architecture.diagram ?? contractFile;
+        const message = "Architectural Drift: Module `" + sourceLabel + "` (`" + sourcePath +
+          "`) imports from `" + targetLabel + "` (`" + resolved.targetPath +
+          "`), which violates `" + refLabel + "` (allowed outgoing dependencies from `" +
+          sourceLabel + "`: `" + allowed + "`).";
+        const detail: ArchitectureViolation = {
+          sourceNode: sourceId,
+          targetNode: targetId,
+          sourceFile: sourcePath,
+          targetFile: resolved.targetPath,
+          line: imported.line,
+          rule: "unlisted_edge"
+        };
+        candidateViolations.push({
+          violation: detail,
+          debtEntry: { rule: "unlisted_edge", sourceNode: sourceId, targetNode: targetId, sourceFile: sourcePath, targetFile: resolved.targetPath },
+          finding: makeFinding(
+            "architecture_drift", sourcePath, "unlisted_edge", JSON.stringify(detail), "error", message, imported.line,
+            "Add an explicit " + sourceLabel + " → " + targetLabel + " arrow to the baseline diagram/layers, or remove the import.",
+            `${sourceId}->${targetId}:${resolved.targetPath}`
+          )
+        });
+      }
     }
   }
+
+  // Graph-level analyses (transitive forbid_edges, Tarjan cycles, max_fan_out, stale diagram edges).
+  const adjacency = buildAdjacencyMap(observedEdgeSet);
+  const cycles = findCycles(adjacency);
+  const metrics = computeNodeMetrics(result.graph.nodes.keys(), observedEdgeSet, cycles);
+
+  // 4. Transitive forbid_edges check.
+  for (const rule of architecture.forbid_edges ?? []) {
+    if (!rule.transitive) continue;
+    for (const fromNode of result.graph.nodes.keys()) {
+      if (!matchesNodeName(fromNode, rule.from)) continue;
+      for (const toNode of result.graph.nodes.keys()) {
+        if (!matchesNodeName(toNode, rule.to)) continue;
+        const chain = findTransitivePath(adjacency, fromNode, toNode);
+        if (!chain) continue;
+        const firstEdge = `${chain[0]}->${chain[1]}` as DirectedArchitectureEdge;
+        const witness = edgeWitness.get(firstEdge);
+        const sourceFile = witness?.sourceFile ?? contractFile;
+        const targetFile = witness?.targetFile ?? toNode;
+        const line = witness?.line ?? 1;
+        const reasonSuffix = rule.reason ? ` (${rule.reason})` : "";
+        const message = `Architectural Drift: Transitive forbidden dependency ${chain.join(" → ")}${reasonSuffix}.`;
+        const detail: ArchitectureViolation = {
+          sourceNode: fromNode,
+          targetNode: toNode,
+          sourceFile,
+          targetFile,
+          line,
+          rule: "transitive_forbidden_edge"
+        };
+        candidateViolations.push({
+          violation: detail,
+          debtEntry: { rule: "transitive_forbidden_edge", sourceNode: fromNode, targetNode: toNode, sourceFile, targetFile },
+          finding: makeFinding(
+            "architecture_drift", sourceFile, "transitive_forbidden_edge", chain.join("->"), "error", message, line,
+            `Break the transitive dependency chain: ${chain.join(" → ")}.`,
+            `${fromNode}~>${toNode}`
+          )
+        });
+      }
+    }
+  }
+
+  // 5. Cycle detection (Tarjan's SCC).
+  if (architecture.rules?.no_cycles) {
+    for (const cycle of cycles) {
+      const firstEdge = `${cycle[0]}->${cycle[1]}` as DirectedArchitectureEdge;
+      const witness = edgeWitness.get(firstEdge);
+      const sourceFile = witness?.sourceFile ?? contractFile;
+      const targetFile = witness?.targetFile ?? cycle[1];
+      const line = witness?.line ?? 1;
+      const label = [...cycle, cycle[0]].join(" → ");
+      const detail: ArchitectureViolation = {
+        sourceNode: cycle[0],
+        targetNode: cycle[1],
+        sourceFile,
+        targetFile,
+        line,
+        rule: "architecture_cycle"
+      };
+      candidateViolations.push({
+        violation: detail,
+        debtEntry: { rule: "architecture_cycle", sourceNode: cycle[0], targetNode: cycle[1], sourceFile, targetFile },
+        finding: makeFinding(
+          "architecture_drift", sourceFile, "architecture_cycle", label, "error",
+          `Circular dependency cycle detected: ${label}.`, line,
+          "Invert or extract shared contracts to break the strongly connected cycle.",
+          `cycle:${cycle.join(",")}`
+        )
+      });
+    }
+  }
+
+  // 6. max_fan_out check.
+  if (architecture.rules?.max_fan_out !== undefined) {
+    const limit = architecture.rules.max_fan_out;
+    for (const metric of metrics.values()) {
+      if (metric.fanOut <= limit) continue;
+      const message = `Architecture Coupling Warning: Module \`${metric.nodeId}\` has fan-out ${metric.fanOut} (max allowed: ${limit}).`;
+      const detail: ArchitectureViolation = {
+        sourceNode: metric.nodeId,
+        targetNode: `fan_out>${limit}`,
+        sourceFile: contractFile,
+        targetFile: metric.nodeId,
+        line: 1,
+        rule: "max_fan_out"
+      };
+      candidateViolations.push({
+        violation: detail,
+        debtEntry: { rule: "max_fan_out", sourceNode: metric.nodeId, targetNode: `fan_out>${limit}`, sourceFile: contractFile, targetFile: metric.nodeId },
+        finding: makeFinding(
+          "architecture_drift", contractFile, "max_fan_out", `fanOut=${metric.fanOut}`, "error", message, 1,
+          `Reduce outgoing dependencies from "${metric.nodeId}" to ${limit} or fewer.`,
+          `fan_out:${metric.nodeId}`
+        )
+      });
+    }
+  }
+
+  // 7. Debt ratchet filtering (.intent/arch-debt.json).
+  const baseline = architecture.debt_baseline ? await readDebtBaseline(root, architecture.debt_baseline) : undefined;
+  const frozenKeys = new Set((baseline?.entries ?? []).map(debtKey));
+  const seenDebtKeys = new Set<string>();
+  const frozenViolations: ArchitectureViolation[] = [];
+
+  for (const item of candidateViolations) {
+    const key = debtKey(item.debtEntry);
+    seenDebtKeys.add(key);
+    if (frozenKeys.has(key)) {
+      frozenViolations.push(item.violation);
+      continue;
+    }
+    result.violations.push(item.violation);
+    result.findings.push(item.finding);
+  }
+
+  const resolvedDebt = (isFullRepoAudit && baseline)
+    ? baseline.entries.filter((entry) => !seenDebtKeys.has(debtKey(entry)))
+    : [];
+
+  const staleEdges = isFullRepoAudit && architecture.diagram
+    ? findStaleDiagramEdges(result.graph, observedEdgeSet)
+    : [];
+  if (isFullRepoAudit && staleEdges.length > 0) {
+    for (const stale of staleEdges) {
+      result.findings.push(warning(
+        architecture.diagram ?? contractFile,
+        "stale_diagram_edge",
+        `Stale diagram edge: ${stale.replace("->", " → ")} has no observed imports in the repository.`
+      ));
+    }
+  }
+
+  result.observedEdges = [...observedEdgeSet].sort((a, b) => a.localeCompare(b));
+  result.fileEdges = fileEdges;
+  result.cycles = cycles;
+  result.staleEdges = staleEdges;
+  result.metrics = metrics;
+  result.frozenViolations = frozenViolations;
+  result.resolvedDebt = resolvedDebt;
   return result;
 }
 
@@ -174,6 +503,78 @@ export function renderArchitectureDriftDiagram(graph: ArchitectureGraph, violati
     lines.push("  linkStyle " + linkIndex++ + " stroke:#e53935,stroke-width:3px,color:#e53935,stroke-dasharray:5 5");
   }
   return lines.join("\n") + "\n";
+}
+
+export function extractImportsForFile(
+  sourcePath: string,
+  content: string,
+  typescript: typeof import("typescript")
+): ImportRef[] {
+  const extension = path.extname(sourcePath).toLowerCase();
+  if (JS_EXTENSIONS.has(extension)) return collectJsImports(sourcePath, content, typescript);
+  if (extension === ".py") return collectPythonImports(content);
+  if (extension === ".go") return collectGoImports(content);
+  if (JVM_EXTENSIONS.has(extension)) return collectJvmImports(content, extension);
+  if (CSHARP_EXTENSIONS.has(extension)) return collectCsharpImports(content);
+  if (RUST_EXTENSIONS.has(extension)) return collectRustImports(content);
+  return [];
+}
+
+export async function resolveImportForFile(
+  root: string,
+  sourcePath: string,
+  specifier: string,
+  fallbackSpecifier: string | undefined,
+  compilerOptions: ts.CompilerOptions,
+  goModule: string | undefined,
+  typescript: typeof import("typescript")
+): Promise<{ targetPath?: string; internal: boolean; issue?: string }> {
+  const extension = path.extname(sourcePath).toLowerCase();
+  if (JS_EXTENSIONS.has(extension)) return resolveJs(root, sourcePath, specifier, compilerOptions, typescript);
+  if (extension === ".py") return resolvePython(root, sourcePath, specifier, fallbackSpecifier);
+  if (extension === ".go") return resolveGo(root, sourcePath, specifier, goModule);
+  if (RUST_EXTENSIONS.has(extension)) return resolveRust(root, sourcePath, specifier);
+  return resolveJvmOrCsharp(root, sourcePath, specifier);
+}
+
+export async function loadArchResolutionContext(root: string): Promise<{
+  typescript: typeof import("typescript");
+  compilerOptions: ts.CompilerOptions;
+  goModule: string | undefined;
+}> {
+  const typescript = await import("typescript");
+  return {
+    typescript,
+    compilerOptions: await loadCompilerOptions(root, typescript),
+    goModule: await loadGoModule(root)
+  };
+}
+
+function emptyAnalysis(): ArchitectureAnalysis {
+  return {
+    graph: { nodes: new Map(), allowedEdges: new Set() },
+    findings: [],
+    violations: [],
+    observedEdges: [],
+    fileEdges: [],
+    cycles: [],
+    staleEdges: [],
+    metrics: new Map(),
+    frozenViolations: [],
+    resolvedDebt: []
+  };
+}
+
+function matchesNodeName(nodeId: string, pattern: string): boolean {
+  return nodeId === pattern || picomatch.isMatch(nodeId, pattern, { dot: true });
+}
+
+function matchesNodeOrPath(nodeId: string, filePath: string, pattern: string): boolean {
+  const normalized = filePath.replace(/\\/g, "/");
+  return matchesNodeName(nodeId, pattern) ||
+    picomatch.isMatch(normalized, pattern, { dot: true }) ||
+    normalized.includes(`/${pattern}/`) ||
+    normalized.startsWith(`${pattern}/`);
 }
 
 function collectJsImports(file: string, content: string, tsApi: typeof import("typescript")): ImportRef[] {
@@ -250,6 +651,68 @@ function collectPythonImports(content: string): ImportRef[] {
   }
   if (statement) flush();
   return imports;
+}
+
+function collectRustImports(content: string): ImportRef[] {
+  const imports: ImportRef[] = [];
+  for (const [index, raw] of content.split(/\r?\n/).entries()) {
+    const line = raw.replace(/\/\/.*$/, "").trim();
+    const useMatch = /^(?:pub\s+)?use\s+((?:crate|super|self)::[A-Za-z0-9_:]+)(?:\s*::\s*\{[^}]*\})?\s*;/.exec(line);
+    if (useMatch) {
+      imports.push({ specifier: useMatch[1], line: index + 1 });
+      continue;
+    }
+    const modMatch = /^(?:pub\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*;/.exec(line);
+    if (modMatch) {
+      imports.push({ specifier: `self::${modMatch[1]}`, line: index + 1 });
+    }
+  }
+  return imports;
+}
+
+async function resolveRust(root: string, sourcePath: string, specifier: string):
+Promise<{ targetPath?: string; internal: boolean; issue?: string }> {
+  const sourceDir = path.dirname(path.resolve(root, sourcePath));
+  let base: string;
+  let segments: string[];
+  if (specifier.startsWith("crate::")) {
+    const crateRoot = await findNearestCargoSrc(root, sourceDir);
+    base = crateRoot;
+    segments = specifier.slice("crate::".length).split("::").filter(Boolean);
+  } else if (specifier.startsWith("super::")) {
+    base = path.dirname(sourceDir);
+    segments = specifier.slice("super::".length).split("::").filter(Boolean);
+  } else if (specifier.startsWith("self::")) {
+    base = sourceDir;
+    segments = specifier.slice("self::".length).split("::").filter(Boolean);
+  } else {
+    return { internal: false };
+  }
+  for (let len = segments.length; len >= 1; len -= 1) {
+    const partial = path.join(base, ...segments.slice(0, len));
+    for (const candidate of [`${partial}.rs`, path.join(partial, "mod.rs")]) {
+      if (await isFile(candidate)) {
+        return { targetPath: toRepoPath(path.relative(root, candidate)), internal: true };
+      }
+    }
+  }
+  return { internal: false };
+}
+
+async function findNearestCargoSrc(repoRoot: string, startDir: string): Promise<string> {
+  let dir = startDir;
+  const resolvedRoot = path.resolve(repoRoot);
+  while (dir.startsWith(resolvedRoot)) {
+    if (await isFile(path.join(dir, "Cargo.toml"))) {
+      const srcDir = path.join(dir, "src");
+      if (await isDirectory(srcDir)) return srcDir;
+      return dir;
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return path.join(resolvedRoot, "src");
 }
 
 async function resolvePython(root: string, sourcePath: string, specifier: string, fallbackSpecifier?: string):
@@ -378,7 +841,6 @@ Promise<{ targetPath?: string; internal: boolean; issue?: string }> {
     ? { internal: true, issue: "Could not resolve internal import " + specifier + " from " + sourcePath + "." }
     : { internal: false };
 }
-
 
 async function resolveGo(root: string, sourcePath: string, specifier: string, module: string | undefined):
 Promise<{ targetPath?: string; internal: boolean; issue?: string }> {

@@ -1,4 +1,6 @@
 import {
+  addContractWaiver,
+  auditIntentArchitecture,
   getActiveContract,
   previewOutOfScopeRevert,
   revertIntentFile,
@@ -6,6 +8,8 @@ import {
   startIntentContract,
   stopIntentContract,
   verifyIntentContract,
+  type ArchitectureAuditOptions,
+  type ArchitectureAuditResult,
   type CheckTimings,
   type ContractSummary,
   type OutOfScopePreview,
@@ -13,7 +17,9 @@ import {
   type VerificationOptions,
   type VerificationResult
 } from "../runtime/contracts";
+import { generateArchitectureFromCode, type GeneratedArchitecture } from "../architecture/generator";
 import type { SnapshotMode } from "../git/snapshot";
+import type { Waiver } from "../state/waivers";
 import { SessionManager, type RepoSessionState } from "./sessionManager";
 
 export class ContractEngine {
@@ -77,5 +83,29 @@ export class ContractEngine {
 
   public async revertFile(root: string, file: string): Promise<void> {
     return revertIntentFile(root, file);
+  }
+
+  public async auditArchitecture(root: string, options: ArchitectureAuditOptions = {}): Promise<ArchitectureAuditResult> {
+    const result = await auditIntentArchitecture(root, options);
+    this.sessions.update(root, {
+      contract: result.contract,
+      architectureAnalysis: result.analysis
+    });
+    return result;
+  }
+
+  public async generateArchitecture(
+    root: string,
+    options: { format?: "mermaid" | "drawio"; depth?: number } = {}
+  ): Promise<GeneratedArchitecture> {
+    return generateArchitectureFromCode(root, options);
+  }
+
+  public async addWaiver(
+    root: string,
+    waiver: Waiver,
+    finding: { rule?: string; detector?: string; file?: string } = {}
+  ): Promise<{ pathKind: "local" | "pr_yaml"; filePath?: string }> {
+    return addContractWaiver(root, waiver, finding);
   }
 }

@@ -4,7 +4,7 @@ import fs from "node:fs/promises";
 import YAML from "yaml";
 import { findRepositoryRoot } from "../git/cli";
 import { ensureIntentMetadataIgnored } from "../contract/template";
-import { contractSchema, type Contract } from "../contract/schema";
+import { contractSchema, normalizeTaskContract, type Contract } from "../contract/schema";
 import { parseArchitectureDiagram } from "../architecture/diagramParser";
 import { buildCspMeta, createNonce, escapeHtml, escapeJsonForScript } from "./webviewSecurity";
 
@@ -251,7 +251,7 @@ export class VisualContractBuilderPanel {
     }
 
     try {
-      return contractSchema.parse(payload);
+      return normalizeTaskContract(contractSchema.parse(payload));
     } catch (error) {
       void vscode.window.showErrorMessage(`Validation failed: ${error instanceof Error ? error.message : String(error)}`);
       return undefined;

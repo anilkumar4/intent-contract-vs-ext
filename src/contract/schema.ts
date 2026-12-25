@@ -1,34 +1,190 @@
 import { z } from "zod/v3";
 
-export const contractSchema = z.object({
+export const FORBID_RULES = [
+  "new_dependencies",
+  "test_weakening",
+  "high_risk_files",
+  "architecture_drift",
+  "api_breaking_changes",
+  "destructive_migrations"
+] as const;
+
+export type ForbidRule = typeof FORBID_RULES[number];
+
+export const HIGH_RISK_PACKS = [
+  "ci_cd",
+  "secrets",
+  "iac",
+  "containers",
+  "migrations",
+  "api_schemas",
+  "agent_configs"
+] as const;
+
+export type HighRiskPack = typeof HIGH_RISK_PACKS[number];
+
+export const architectureLayerSchema = z.object({
   name: z.string().trim().min(1),
-  intent: z.string().trim().min(1),
-  scope: z.object({
-    modify: z.array(z.string().min(1)).min(1),
-    read_only: z.array(z.string().min(1)).default([]),
-    modify_symbols: z.array(z.string().trim().min(1)).default([])
-  }).strict(),
-  architecture: z.object({
-    diagram: z.string().trim().min(1),
-    node_mappings: z.record(z.string().trim().min(1), z.array(z.string().trim().min(1)).min(1)),
-    default_policy: z.literal("deny_unlisted_edges")
+  globs: z.array(z.string().trim().min(1)).min(1),
+  can_depend_on: z.array(z.string().trim().min(1)).default([])
+}).strict();
+
+export const forbiddenEdgeSchema = z.object({
+  from: z.string().trim().min(1),
+  to: z.string().trim().min(1),
+  transitive: z.boolean().optional(),
+  reason: z.string().trim().min(1).optional()
+}).strict();
+
+export const architectureRulesSchema = z.object({
+  no_cycles: z.boolean().optional(),
+  public_api_only: z.object({
+    enabled: z.boolean().default(true),
+    entry_files: z.array(z.string().trim().min(1)).default(["index.ts", "index.js", "__init__.py"])
   }).strict().optional(),
+  max_fan_out: z.number().int().positive().optional()
+}).strict();
+
+export const architectureConfigSchema = z.object({
+  mode: z.enum(["layered", "diagram", "hybrid"]).optional(),
+  diagram: z.string().trim().min(1).optional(),
+  node_mappings: z.record(z.string().trim().min(1), z.array(z.string().trim().min(1)).min(1)).optional(),
+  default_policy: z.enum(["deny_unlisted_edges", "allow_unless_forbidden"]).default("deny_unlisted_edges"),
+  layers: z.array(architectureLayerSchema).optional(),
+  forbid_edges: z.array(forbiddenEdgeSchema).optional(),
+  rules: architectureRulesSchema.optional(),
+  debt_baseline: z.string().trim().min(1).optional()
+}).strict();
+
+export const dependenciesPolicySchema = z.object({
+  mode: z.enum(["forbid_all_changes", "allowlist", "policy"]).optional(),
+  allowed_packages: z.array(z.string().trim().min(1)).optional(),
+  banned_packages: z.array(z.string().trim().min(1)).optional(),
+  denied_licenses: z.array(z.string().trim().min(1)).optional(),
+  forbid_script_changes: z.array(z.string().trim().min(1)).optional()
+}).strict();
+
+export const exceptionsPolicySchema = z.object({
+  waivable_rules: z.array(z.string().trim().min(1)).optional(),
+  non_waivable_rules: z.array(z.string().trim().min(1)).optional(),
+  require_ticket_pattern: z.string().trim().min(1).optional(),
+  require_approver_codeowners: z.boolean().optional(),
+  allow_emergency_override: z.boolean().optional()
+}).strict();
+
+export const contractSchema = z.object({
+  schema_version: z.union([z.literal(1), z.literal(2)]).optional(),
+  tier: z.enum(["policy", "qa", "task"]).optional(),
+  name: z.string().trim().min(1),
+  intent: z.string().trim().min(1).optional(),
+  scope: z.object({
+    modify: z.array(z.string().min(1)).min(1).optional(),
+    read_only: z.array(z.string().min(1)).default([]),
+    modify_symbols: z.array(z.string().trim().min(1)).default([]),
+    read_only_symbols: z.array(z.string().trim().min(1)).optional()
+  }).strict(),
+  architecture: architectureConfigSchema.optional(),
+  dependencies: dependenciesPolicySchema.optional(),
   high_risk: z.object({
+    packs: z.array(z.enum(HIGH_RISK_PACKS)).optional(),
     include: z.array(z.string().trim().min(1)).default([]),
     exclude: z.array(z.string().trim().min(1)).default([])
   }).strict().optional(),
-  forbid: z.array(z.enum(["new_dependencies", "test_weakening", "high_risk_files", "architecture_drift"])).default([]),
+  exceptions: exceptionsPolicySchema.optional(),
+  forbid: z.array(z.enum(FORBID_RULES)).default([]),
   ignore: z.array(z.string().trim().min(1)).optional(),
   severity_overrides: z.record(z.string().trim().min(1), z.enum(["error", "warning"])).optional(),
   allow_exceptions: z.boolean().default(false)
 }).strict().superRefine((contract, context) => {
-  if (contract.forbid.includes("architecture_drift") && !contract.architecture) {
-    context.addIssue({
-      code: z.ZodIssueCode.custom,
-      path: ["architecture"],
-      message: "architecture is required when forbid includes architecture_drift"
-    });
+  const isPolicyOrQa = contract.tier === "policy" || contract.tier === "qa";
+  if (!isPolicyOrQa) {
+    if (!contract.intent || contract.intent.trim().length === 0) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["intent"],
+        message: "intent is required for task contracts"
+      });
+    }
+    if (!contract.scope.modify || contract.scope.modify.length === 0) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["scope", "modify"],
+        message: "scope.modify must contain at least one pattern for task contracts"
+      });
+    }
+  }
+  if (contract.forbid.includes("architecture_drift")) {
+    const arch = contract.architecture;
+    const mode = arch?.mode ?? (arch?.diagram ? (arch?.layers?.length ? "hybrid" : "diagram") : "layered");
+    const hasDiagram = Boolean(arch?.diagram);
+    const hasLayers = Boolean(arch?.layers && arch.layers.length > 0);
+    const hasForbidEdges = Boolean(arch?.forbid_edges && arch.forbid_edges.length > 0);
+    const hasRules = Boolean(arch?.rules?.no_cycles || arch?.rules?.public_api_only?.enabled || arch?.rules?.max_fan_out);
+    if (!arch) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["architecture"],
+        message: "architecture is required when forbid includes architecture_drift"
+      });
+    } else if (mode === "diagram" && !hasDiagram) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["architecture", "diagram"],
+        message: "architecture.diagram is required when architecture mode is diagram"
+      });
+    } else if (mode === "layered" && !hasLayers && !hasForbidEdges && !hasRules) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["architecture", "layers"],
+        message: "architecture.layers, forbid_edges, or rules is required in layered mode"
+      });
+    } else if (mode === "hybrid" && !hasDiagram && !hasLayers) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["architecture"],
+        message: "architecture.diagram or architecture.layers is required in hybrid mode"
+      });
+    }
+  }
+  if (contract.architecture?.diagram && !contract.architecture.node_mappings && !contract.architecture.layers?.length) {
+    // Allow inline node globs inside diagram itself, so only require object type when supplied
+  }
+  if (contract.exceptions?.require_ticket_pattern) {
+    try {
+      new RegExp(contract.exceptions.require_ticket_pattern);
+    } catch {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["exceptions", "require_ticket_pattern"],
+        message: "require_ticket_pattern must be a valid regular expression"
+      });
+    }
   }
 });
 
-export type Contract = z.infer<typeof contractSchema>;
+export type Contract = z.infer<typeof contractSchema> & {
+  intent: string;
+  scope: {
+    modify: string[];
+    read_only: string[];
+    modify_symbols: string[];
+    read_only_symbols?: string[];
+  };
+};
+
+export type RawPolicyDocument = z.infer<typeof contractSchema>;
+
+export const policyDocumentSchema = contractSchema;
+
+export function normalizeTaskContract(raw: RawPolicyDocument): Contract {
+  return {
+    ...raw,
+    intent: raw.intent ?? `Policy tier (${raw.tier ?? "policy"}): ${raw.name}`,
+    scope: {
+      modify: raw.scope.modify ?? ["**/*"],
+      read_only: raw.scope.read_only ?? [],
+      modify_symbols: raw.scope.modify_symbols ?? [],
+      ...(raw.scope.read_only_symbols ? { read_only_symbols: raw.scope.read_only_symbols } : {})
+    }
+  };
+}

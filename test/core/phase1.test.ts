@@ -135,12 +135,19 @@ describe("Phase 1 — Batched Git IPC, ContractEngine, Stable IDs & Schema", () 
       required: string[];
       properties: Record<string, unknown>;
     };
-    expect(schema.required).toEqual(["name", "intent", "scope"]);
-    for (const key of ["name", "intent", "scope", "architecture", "high_risk", "forbid", "ignore", "severity_overrides", "allow_exceptions"]) {
+    expect(schema.required).toEqual(["name", "scope"]);
+    for (const key of ["schema_version", "tier", "name", "intent", "scope", "architecture", "dependencies", "high_risk", "exceptions", "forbid", "ignore", "severity_overrides", "allow_exceptions"]) {
       expect(schema.properties).toHaveProperty(key);
     }
     const forbid = schema.properties.forbid as { items: { enum: string[] } };
-    expect(forbid.items.enum).toEqual(["new_dependencies", "test_weakening", "high_risk_files", "architecture_drift"]);
+    expect(forbid.items.enum).toEqual([
+      "new_dependencies",
+      "test_weakening",
+      "high_risk_files",
+      "architecture_drift",
+      "api_breaking_changes",
+      "destructive_migrations"
+    ]);
   });
 
   it("parseGitIndex reads DIRC v2/v3 entries, flags racy entries, and rejects unsupported headers", async () => {

@@ -6,6 +6,13 @@ export interface ArchitectureNode {
   id: string;
   label: string;
   globs: string[];
+  group?: string;
+}
+
+export interface ArchitectureGroup {
+  id: string;
+  label: string;
+  nodeIds: string[];
 }
 
 export type DirectedArchitectureEdge = `${string}->${string}`;
@@ -13,6 +20,7 @@ export type DirectedArchitectureEdge = `${string}->${string}`;
 export interface ArchitectureGraph {
   nodes: Map<string, ArchitectureNode>;
   allowedEdges: Set<DirectedArchitectureEdge>;
+  groups?: ArchitectureGroup[];
 }
 
 export class DiagramParseError extends Error {
@@ -98,14 +106,40 @@ export function parseMermaid(source: string): ArchitectureGraph {
   if (!hasFlowchart) return graph;
 
   const edgePattern = /<-->|<-.->|<==>|<--|<-\.-|<-.|<==|-->|-\.->|-.-x|==>|---|-\.--|--|==/g;
+  const subgraphStack: ArchitectureGroup[] = [];
+  const groups: ArchitectureGroup[] = [];
+  const recordNodeInGroups = (node: ArchitectureNode): void => {
+    const activeGroup = subgraphStack.at(-1);
+    if (!activeGroup) return;
+    if (!activeGroup.nodeIds.includes(node.id)) activeGroup.nodeIds.push(node.id);
+    if (!node.group) node.group = activeGroup.id;
+  };
   for (const originalLine of lines) {
     const line = stripMermaidComment(originalLine).trim();
     if (!line || /^\s*(?:flowchart|graph)\s+/i.test(line)) continue;
-    if (/^(?:subgraph|end|direction|classDef|class|style|linkStyle|click|accTitle|accDescr|%%|---)\b/i.test(line)) continue;
+    const subgraphMatch = /^subgraph\s+([A-Za-z_][\w-]*)(?:\s*\["?([^"\]]+)"?\])?/i.exec(line)
+      ?? /^subgraph\s+"?([^"{}\r\n]+)"?$/i.exec(line);
+    if (subgraphMatch) {
+      const rawId = subgraphMatch[1].trim();
+      const label = cleanDiagramLabel(subgraphMatch[2] ?? rawId) || rawId;
+      const groupId = rawId.replace(/[^\w-]/g, "_") || `group_${groups.length + 1}`;
+      const group: ArchitectureGroup = { id: groupId, label, nodeIds: [] };
+      groups.push(group);
+      subgraphStack.push(group);
+      continue;
+    }
+    if (/^end\s*$/i.test(line)) {
+      subgraphStack.pop();
+      continue;
+    }
+    if (/^(?:direction|classDef|class|style|linkStyle|click|accTitle|accDescr|%%|---)\b/i.test(line)) continue;
     const matches = [...line.matchAll(edgePattern)];
     if (matches.length === 0) {
       const node = parseFlowNode(line);
-      if (node) addNode(graph, node);
+      if (node) {
+        recordNodeInGroups(node);
+        addNode(graph, node);
+      }
       continue;
     }
 
@@ -118,7 +152,12 @@ export function parseMermaid(source: string): ArchitectureGraph {
     }
     segments.push(line.slice(start));
     const nodes = segments.map(parseFlowNode);
-    for (const node of nodes) if (node) addNode(graph, node);
+    for (const node of nodes) {
+      if (node) {
+        recordNodeInGroups(node);
+        addNode(graph, node);
+      }
+    }
     for (let index = 0; index < matches.length; index += 1) {
       const left = nodes[index];
       const right = nodes[index + 1];
@@ -128,6 +167,9 @@ export function parseMermaid(source: string): ArchitectureGraph {
       else addEdge(graph, left.id, right.id);
       if (operator === "<-->" || operator === "<-.->" || operator === "<==>") addEdge(graph, left.id, right.id);
     }
+  }
+  if (groups.length > 0) {
+    graph.groups = [...(graph.groups ?? []), ...groups];
   }
   return graph;
 }
@@ -218,32 +260,66 @@ function parseDrawioSvg(source: string): ArchitectureGraph {
 }
 
 function parseC4(source: string, graph: ArchitectureGraph): void {
+  const boundaryFunctions = new Set(["System_Boundary", "Container_Boundary", "Component_Boundary", "Enterprise_Boundary"]);
   const nodeFunctions = new Set([
     "Person", "Person_Ext", "System", "System_Ext", "SystemDb", "SystemDb_Ext",
     "SystemQueue", "SystemQueue_Ext", "Container", "Container_Ext", "ContainerDb",
     "ContainerDb_Ext", "ContainerQueue", "ContainerQueue_Ext", "Container_Boundary",
     "Component", "Component_Ext", "ComponentDb", "ComponentDb_Ext", "ComponentQueue",
-    "ComponentQueue_Ext", "System_Boundary", "Component_Boundary", "Deployment_Node",
-    "Deployment_Node_Ext", "Deployment_Node_L", "Deployment_Node_R", "Deployment_Node_U",
-    "Deployment_Node_D"
+    "ComponentQueue_Ext", "System_Boundary", "Component_Boundary", "Enterprise_Boundary",
+    "Deployment_Node", "Deployment_Node_Ext", "Deployment_Node_L", "Deployment_Node_R",
+    "Deployment_Node_U", "Deployment_Node_D"
   ]);
-  const calls = /\b([A-Za-z_]\w*)\s*\(([^()]*)\)/g;
-  for (const match of source.matchAll(calls)) {
-    const functionName = match[1];
-    const args = splitArguments(match[2]);
-    if (nodeFunctions.has(functionName) && args.length >= 2) {
-      const id = unquote(args[0]);
-      const label = unquote(args[1]);
-      if (id) addNode(graph, nodeFromLabel(id, label || id));
-      continue;
+  const groups: ArchitectureGroup[] = [];
+  const boundaryStack: ArchitectureGroup[] = [];
+  for (const rawLine of source.split(/\r?\n/)) {
+    const line = stripMermaidComment(rawLine).trim();
+    if (!line) continue;
+    const call = /\b([A-Za-z_]\w*)\s*\(([^()]*)\)/.exec(line);
+    if (call) {
+      const functionName = call[1];
+      const args = splitArguments(call[2]);
+      if (boundaryFunctions.has(functionName) && args.length >= 2) {
+        const id = unquote(args[0]);
+        const label = unquote(args[1]) || id;
+        if (id) {
+          const group: ArchitectureGroup = { id, label, nodeIds: [] };
+          groups.push(group);
+          if (line.includes("{")) boundaryStack.push(group);
+          addNode(graph, nodeFromLabel(id, label));
+        }
+        continue;
+      }
+      if (nodeFunctions.has(functionName) && args.length >= 2) {
+        const id = unquote(args[0]);
+        const label = unquote(args[1]);
+        if (id) {
+          const node = nodeFromLabel(id, label || id);
+          const activeBoundary = boundaryStack.at(-1);
+          if (activeBoundary) {
+            node.group = activeBoundary.id;
+            if (!activeBoundary.nodeIds.includes(id)) activeBoundary.nodeIds.push(id);
+          }
+          addNode(graph, node);
+        }
+        continue;
+      }
+      if (/^(?:Rel|Rel_Back|Rel_U|Rel_D|Rel_L|Rel_R|BiRel)$/.test(functionName) && args.length >= 2) {
+        const first = unquote(args[0]);
+        const second = unquote(args[1]);
+        if (first && second) {
+          if (functionName === "Rel_Back") addEdge(graph, second, first);
+          else addEdge(graph, first, second);
+          if (functionName === "BiRel") addEdge(graph, second, first);
+        }
+      }
     }
-    if (!/^(?:Rel|Rel_Back|Rel_U|Rel_D|Rel_L|Rel_R|BiRel)$/.test(functionName) || args.length < 2) continue;
-    const first = unquote(args[0]);
-    const second = unquote(args[1]);
-    if (!first || !second) continue;
-    if (functionName === "Rel_Back") addEdge(graph, second, first);
-    else addEdge(graph, first, second);
-    if (functionName === "BiRel") addEdge(graph, second, first);
+    if (line === "}" || line.endsWith("}")) {
+      boundaryStack.pop();
+    }
+  }
+  if (groups.length > 0) {
+    graph.groups = [...(graph.groups ?? []), ...groups];
   }
 }
 
@@ -317,7 +393,8 @@ function addNode(graph: ArchitectureGraph, node: ArchitectureNode): void {
   graph.nodes.set(node.id, {
     id: node.id,
     label: existing.label === existing.id && node.label !== node.id ? node.label : existing.label,
-    globs: [...new Set([...existing.globs, ...node.globs])]
+    globs: [...new Set([...existing.globs, ...node.globs])],
+    ...((existing.group ?? node.group) ? { group: existing.group ?? node.group } : {})
   });
 }
 
@@ -329,10 +406,20 @@ function addEdge(graph: ArchitectureGraph, from: string, to: string): void {
 
 function mergeGraphs(graphs: ArchitectureGraph[]): ArchitectureGraph {
   const result = emptyGraph();
+  const groupMap = new Map<string, ArchitectureGroup>();
   for (const graph of graphs) {
     for (const node of graph.nodes.values()) addNode(result, node);
     for (const edge of graph.allowedEdges) result.allowedEdges.add(edge);
+    for (const group of graph.groups ?? []) {
+      const existing = groupMap.get(group.id);
+      if (!existing) {
+        groupMap.set(group.id, { id: group.id, label: group.label, nodeIds: [...group.nodeIds] });
+      } else {
+        existing.nodeIds = [...new Set([...existing.nodeIds, ...group.nodeIds])];
+      }
+    }
   }
+  if (groupMap.size > 0) result.groups = [...groupMap.values()];
   return result;
 }
 

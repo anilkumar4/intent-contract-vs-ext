@@ -1,26 +1,35 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://intent-contract.local/schemas/intent-contract.schema.json",
-  "title": "Intent Contract",
-  "description": "Local deterministic task boundary contract for autonomous AI coding agents.",
+  "title": "Intent Contract / Policy",
+  "description": "Local deterministic task boundary contract and 3-tier policy schema for autonomous AI coding agents.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["name", "intent", "scope"],
+  "required": ["name", "scope"],
   "properties": {
+    "schema_version": {
+      "type": "integer",
+      "enum": [1, 2],
+      "description": "Contract schema version (1 for standalone task contract, 2 for 3-tier policy documents)."
+    },
+    "tier": {
+      "type": "string",
+      "enum": ["policy", "qa", "task"],
+      "description": "Policy tier: policy (Tier 1 architect), qa (Tier 2 tester/QA), or task (Tier 3 developer)."
+    },
     "name": {
       "type": "string",
       "minLength": 1,
-      "description": "Unique identifier for this task contract."
+      "description": "Unique identifier for this contract or policy."
     },
     "intent": {
       "type": "string",
       "minLength": 1,
-      "description": "Short human-readable goal describing the intended change."
+      "description": "Short human-readable goal describing the intended change (required for task tier)."
     },
     "scope": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["modify"],
       "properties": {
         "modify": {
           "type": "array",
@@ -39,14 +48,23 @@
           "items": { "type": "string", "minLength": 1 },
           "default": [],
           "description": "Optional allowlist of symbol names (or path::symbol) permitted to change inside modify scope."
+        },
+        "read_only_symbols": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "description": "Optional list of protected symbols (or path::symbol) that trigger errors when modified."
         }
       }
     },
     "architecture": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["diagram", "node_mappings", "default_policy"],
       "properties": {
+        "mode": {
+          "type": "string",
+          "enum": ["layered", "diagram", "hybrid"],
+          "description": "Architecture enforcement mode."
+        },
         "diagram": {
           "type": "string",
           "minLength": 1,
@@ -63,15 +81,82 @@
         },
         "default_policy": {
           "type": "string",
-          "const": "deny_unlisted_edges",
-          "description": "Reject cross-module imports not explicitly drawn as directed arrows in the baseline diagram."
+          "enum": ["deny_unlisted_edges", "allow_unless_forbidden"],
+          "default": "deny_unlisted_edges",
+          "description": "Reject unlisted cross-module imports (strict) or allow unless explicitly forbidden (brownfield)."
+        },
+        "layers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "globs"],
+            "properties": {
+              "name": { "type": "string", "minLength": 1 },
+              "globs": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+              "can_depend_on": { "type": "array", "items": { "type": "string", "minLength": 1 }, "default": [] }
+            }
+          }
+        },
+        "forbid_edges": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["from", "to"],
+            "properties": {
+              "from": { "type": "string", "minLength": 1 },
+              "to": { "type": "string", "minLength": 1 },
+              "transitive": { "type": "boolean" },
+              "reason": { "type": "string", "minLength": 1 }
+            }
+          }
+        },
+        "rules": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "no_cycles": { "type": "boolean" },
+            "public_api_only": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": { "type": "boolean", "default": true },
+                "entry_files": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+              }
+            },
+            "max_fan_out": { "type": "integer", "minimum": 1 }
+          }
+        },
+        "debt_baseline": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Repository-relative path to a frozen legacy debt JSON file (e.g., .intent/arch-debt.json)."
         }
+      }
+    },
+    "dependencies": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mode": { "type": "string", "enum": ["forbid_all_changes", "allowlist", "policy"] },
+        "allowed_packages": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "banned_packages": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "denied_licenses": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "forbid_script_changes": { "type": "array", "items": { "type": "string", "minLength": 1 } }
       }
     },
     "high_risk": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "packs": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": ["ci_cd", "secrets", "iac", "containers", "migrations", "api_schemas", "agent_configs"]
+          }
+        },
         "include": {
           "type": "array",
           "items": { "type": "string", "minLength": 1 },
@@ -86,6 +171,17 @@
         }
       }
     },
+    "exceptions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "waivable_rules": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "non_waivable_rules": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "require_ticket_pattern": { "type": "string", "minLength": 1 },
+        "require_approver_codeowners": { "type": "boolean" },
+        "allow_emergency_override": { "type": "boolean" }
+      }
+    },
     "forbid": {
       "type": "array",
       "items": {
@@ -94,7 +190,9 @@
           "new_dependencies",
           "test_weakening",
           "high_risk_files",
-          "architecture_drift"
+          "architecture_drift",
+          "api_breaking_changes",
+          "destructive_migrations"
         ]
       },
       "default": [],
@@ -116,7 +214,7 @@
     "allow_exceptions": {
       "type": "boolean",
       "default": false,
-      "description": "Whether documented waivers in .intent/waivers.json may suppress findings for this contract."
+      "description": "Whether documented waivers may suppress findings for this contract."
     }
   },
   "allOf": [

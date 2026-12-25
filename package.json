@@ -85,6 +85,11 @@
         "title": "Intent Contract: Export Architecture Drift Diagram"
       },
       {
+        "command": "intentContract.archInit",
+        "title": "Intent Contract: Generate Architecture Diagram from Code",
+        "icon": "$(type-hierarchy-sub)"
+      },
+      {
         "command": "intentContract.openDiff",
         "title": "Intent Contract: Open Diff vs Baseline",
         "icon": "$(diff)"

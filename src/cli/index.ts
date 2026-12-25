@@ -16,9 +16,10 @@ import { readWaiversForContract } from "../state/waivers";
 import { readSession } from "../state/session";
 import { generateComplianceReport } from "../state/report";
 import { installPreCommitHook, installPrePushHook } from "../config/agentConfig";
+import { formatFindingsAsSarif } from "./sarif";
 import type { Finding } from "../detectors/types";
 
-type OutputFormat = "text" | "json" | "github";
+type OutputFormat = "text" | "json" | "github" | "sarif";
 
 interface CheckOptions {
   base?: string;
@@ -128,6 +129,51 @@ export async function runCli(argv: string[], workingDirectory = process.cwd()): 
       process.stdout.write("Restored " + repoPath + " to the active Intent Contract baseline.\n");
       return 0;
     }
+    if (command === "audit") {
+      const options = parseAuditOptions(filtered.slice(1));
+      const result = await engine.auditArchitecture(root, {
+        policyPath: options.policyPath,
+        saveBaseline: options.saveBaseline
+      });
+      writeCheckResult(result.analysis.findings, result.errorCount, result.warningCount, result.passed, options.format);
+      if (options.format === "text") {
+        const frozenCount = result.analysis.frozenViolations?.length ?? 0;
+        const resolvedCount = result.analysis.resolvedDebt?.length ?? 0;
+        const cycleCount = result.analysis.cycles?.length ?? 0;
+        const staleCount = result.analysis.staleEdges?.length ?? 0;
+        process.stdout.write(
+          `Architecture audit summary: ${result.analysis.graph.nodes.size} node(s), ` +
+          `${result.analysis.observedEdges?.length ?? 0} observed edge(s), ` +
+          `${cycleCount} cycle(s), ${staleCount} stale edge(s), ` +
+          `${frozenCount} frozen debt item(s), ${resolvedCount} resolved debt item(s).\n`
+        );
+        if (result.savedBaselinePath) {
+          process.stdout.write(`Saved debt baseline: ${result.savedBaselinePath}\n`);
+        }
+        if (resolvedCount > 0) {
+          process.stdout.write(`Tip: ${resolvedCount} legacy debt item(s) appear resolved — re-run with --save-baseline to shrink the ratchet.\n`);
+        }
+      }
+      return result.passed ? 0 : 1;
+    }
+    if (command === "arch") {
+      const sub = filtered[1];
+      if (sub !== "init") throw new Error("Usage: intent-contract arch init [--format mermaid|drawio] [--depth <n>] [--output <path>]");
+      const options = parseArchInitOptions(filtered.slice(2));
+      const generated = await engine.generateArchitecture(root, { format: options.format, depth: options.depth });
+      const defaultOut = options.format === "drawio" ? "docs/architecture.drawio" : "docs/architecture.mmd";
+      const outPath = path.resolve(root, options.output ?? defaultOut);
+      const rel = path.relative(root, outPath);
+      if (rel.startsWith("..") || path.isAbsolute(rel)) {
+        throw new Error(`Unsafe output path: ${options.output}`);
+      }
+      await fs.mkdir(path.dirname(outPath), { recursive: true });
+      await fs.writeFile(outPath, generated.content, "utf8");
+      process.stdout.write(
+        `Generated ${options.format} architecture diagram (${generated.nodes.length} node(s), ${generated.edges.length} edge(s)) at ${rel.replace(/\\/g, "/")}.\n`
+      );
+      return 0;
+    }
     if (command === "stop") {
       await engine.stopSession(root);
       process.stdout.write("Stopped the active Intent Contract.\n");
@@ -177,7 +223,9 @@ function parseCheckOptions(args: string[]): CheckOptions {
     else if (arg === "--revision") options.revision = requireValue(args, ++index, "--revision");
     else if (arg === "--format") {
       const value = requireValue(args, ++index, "--format");
-      if (value !== "text" && value !== "json" && value !== "github") throw new Error("--format must be text, json, or github.");
+      if (value !== "text" && value !== "json" && value !== "github" && value !== "sarif") {
+        throw new Error("--format must be text, json, github, or sarif.");
+      }
       options.format = value;
     } else if (arg === "--help" || arg === "-h") {
       writeUsage();
@@ -214,7 +262,69 @@ function parseReportOptions(args: string[]): ReportCliOptions {
   return options;
 }
 
+interface AuditCliOptions {
+  policyPath?: string;
+  saveBaseline?: string;
+  format: OutputFormat;
+}
+
+function parseAuditOptions(args: string[]): AuditCliOptions {
+  const options: AuditCliOptions = { format: "text" };
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (arg === "--policy") options.policyPath = requireValue(args, ++index, "--policy");
+    else if (arg === "--save-baseline") options.saveBaseline = requireValue(args, ++index, "--save-baseline");
+    else if (arg === "--format") {
+      const value = requireValue(args, ++index, "--format");
+      if (value !== "text" && value !== "json" && value !== "github" && value !== "sarif") {
+        throw new Error("--format must be text, json, github, or sarif.");
+      }
+      options.format = value;
+    } else if (arg === "--help" || arg === "-h") {
+      writeUsage();
+      return options;
+    } else {
+      throw new Error("Unknown audit option: " + arg);
+    }
+  }
+  return options;
+}
+
+interface ArchInitCliOptions {
+  format: "mermaid" | "drawio";
+  depth: number;
+  output?: string;
+}
+
+function parseArchInitOptions(args: string[]): ArchInitCliOptions {
+  const options: ArchInitCliOptions = { format: "mermaid", depth: 2 };
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (arg === "--format") {
+      const value = requireValue(args, ++index, "--format");
+      if (value !== "mermaid" && value !== "drawio") throw new Error("--format must be mermaid or drawio.");
+      options.format = value;
+    } else if (arg === "--depth") {
+      const value = Number(requireValue(args, ++index, "--depth"));
+      if (!Number.isFinite(value) || value < 1) throw new Error("--depth must be a positive integer.");
+      options.depth = Math.floor(value);
+    } else if (arg === "--output") {
+      options.output = requireValue(args, ++index, "--output");
+    } else if (arg === "--help" || arg === "-h") {
+      writeUsage();
+      return options;
+    } else {
+      throw new Error("Unknown arch init option: " + arg);
+    }
+  }
+  return options;
+}
+
 function writeCheckResult(findings: Finding[], errors: number, warnings: number, passed: boolean, format: OutputFormat): void {
+  if (format === "sarif") {
+    process.stdout.write(JSON.stringify(formatFindingsAsSarif(findings), null, 2) + "\n");
+    return;
+  }
   if (format === "json") {
     process.stdout.write(JSON.stringify({ passed, errorCount: errors, warningCount: warnings, findings }, null, 2) + "\n");
     return;
@@ -261,7 +371,9 @@ function writeUsage(): void {
   process.stdout.write(
     "Intent Contract CLI\n\n" +
     "  intent-contract start <contract-name> [--force]\n" +
-    "  intent-contract check [--base <git-ref>] [--contract <path>] [--format text|json|github] [--index | --revision <commit>]\n" +
+    "  intent-contract check [--base <git-ref>] [--contract <path>] [--format text|json|github|sarif] [--index | --revision <commit>]\n" +
+    "  intent-contract audit [--policy <path>] [--save-baseline <path>] [--format text|json|sarif]\n" +
+    "  intent-contract arch init [--format mermaid|drawio] [--depth <n>] [--output <path>]\n" +
     "  intent-contract report [--output <path>] [--badge <path>] [--pr-comment <path>]\n" +
     "  intent-contract revert <file>\n" +
     "  intent-contract hook install\n" +
