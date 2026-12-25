@@ -25,6 +25,7 @@ import {
   type SnapshotMode
 } from "../git/snapshot";
 import { revertFileToBaseline, revertHunkToBaseline } from "../git/revert";
+import { restoreSymbolFromBaseline } from "../ast/tsSymbols";
 import { matchesPatterns } from "../detectors/scope";
 import { highRiskRule } from "../detectors/highRisk";
 import { readSession, removeSession, writeSession, type ContractSession } from "../state/session";
@@ -489,6 +490,30 @@ export async function revertIntentHunk(root: string, file: string, targetLine: n
   const change = diff.changes.find((item) => item.file === repoPath || item.oldFile === repoPath || item.newFile === repoPath);
   if (!change) throw new Error("The file has no changes relative to the active baseline: " + repoPath);
   return revertHunkToBaseline(root, policyTree, change, targetLine);
+}
+
+export async function revertIntentSymbol(
+  root: string,
+  file: string,
+  selector: string | number
+): Promise<{ restored: boolean; symbolName?: string; action?: string }> {
+  const existing = await readSession(root);
+  if (!existing) throw new Error("No active Intent Contract session was found.");
+  const session = await ensurePolicyBaselineRef(root, existing);
+  const repoPath = normalizeContractPath(file, root);
+  const policyTree = policyTreeHash(session);
+  const baselineSource = (await gitBuffer(root, ["cat-file", "blob", `${policyTree}:${repoPath}`])).toString("utf8");
+  const absPath = path.join(root, ...repoPath.split("/"));
+  const currentSource = await fs.readFile(absPath, "utf8");
+  const result = await restoreSymbolFromBaseline(baselineSource, currentSource, repoPath, selector);
+  if (result.restored) {
+    await fs.writeFile(absPath, result.content, "utf8");
+  }
+  return {
+    restored: result.restored,
+    symbolName: result.symbolName,
+    action: result.action
+  };
 }
 
 export interface PathPolicyCheck {

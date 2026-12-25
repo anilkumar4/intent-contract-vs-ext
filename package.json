@@ -150,6 +150,11 @@
         "icon": "$(discard)"
       },
       {
+        "command": "intentContract.restoreSymbol",
+        "title": "Intent Contract: Restore Symbol to Baseline (AST)",
+        "icon": "$(symbol-method)"
+      },
+      {
         "command": "intentContract.groupFindings",
         "title": "Intent Contract: Group Findings",
         "icon": "$(group-by-ref-type)"

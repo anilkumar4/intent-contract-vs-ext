@@ -42,6 +42,7 @@ export class IntentContractHoverProvider implements vscode.HoverProvider {
       const args = encodeURIComponent(JSON.stringify([f]));
       const actions: string[] = [
         `[Revert Hunk](command:intentContract.revertHunk?${args})`,
+        ...( /\.(?:[mc]?[jt]sx?)$/i.test(f.file) ? [`[Restore Symbol](command:intentContract.restoreSymbol?${args})`] : [] ),
         `[Open Diff](command:intentContract.openDiff?${args})`,
         `[Add to Scope](command:intentContract.addFileToScope)`,
         `[Waive](command:intentContract.waiveFinding?${args})`,

@@ -6,7 +6,13 @@ import { findRepositoryRoot } from "../git/cli";
 import { ensureIntentMetadataIgnored } from "../contract/template";
 import { contractSchema, normalizeTaskContract, type Contract } from "../contract/schema";
 import { parseArchitectureDiagram } from "../architecture/diagramParser";
+import { CONTRACT_PRESETS, calculateScopeImpact, suggestAutoScope } from "./presets";
 import { buildCspMeta, createNonce, escapeHtml, escapeJsonForScript } from "./webviewSecurity";
+
+export interface VisualBuilderLiveContext {
+  modifiedFiles: string[];
+  currentScope?: { modify: string[]; read_only: string[] };
+}
 
 export interface DiscoveredDiagramNode {
   id: string;
@@ -24,17 +30,20 @@ export class VisualContractBuilderPanel {
   private readonly panel: vscode.WebviewPanel;
   private disposables: vscode.Disposable[] = [];
   private onStartContract?: (name: string) => Promise<void>;
+  private getLiveContext?: () => VisualBuilderLiveContext;
   private initialEditorText?: string;
 
   public static async createOrShow(
     extensionUri: vscode.Uri,
-    onStartContract?: (name: string) => Promise<void>
+    onStartContract?: (name: string) => Promise<void>,
+    getLiveContext?: () => VisualBuilderLiveContext
   ): Promise<VisualContractBuilderPanel> {
     const activeEditor = vscode.window.activeTextEditor;
     const initialEditorText = activeEditor?.document.getText();
     const column = activeEditor ? vscode.ViewColumn.Beside : vscode.ViewColumn.One;
 
     if (VisualContractBuilderPanel.currentPanel) {
+      VisualContractBuilderPanel.currentPanel.getLiveContext = getLiveContext;
       VisualContractBuilderPanel.currentPanel.panel.reveal(column);
       return VisualContractBuilderPanel.currentPanel;
     }
@@ -50,7 +59,12 @@ export class VisualContractBuilderPanel {
       }
     );
 
-    VisualContractBuilderPanel.currentPanel = new VisualContractBuilderPanel(panel, onStartContract, initialEditorText);
+    VisualContractBuilderPanel.currentPanel = new VisualContractBuilderPanel(
+      panel,
+      onStartContract,
+      getLiveContext,
+      initialEditorText
+    );
     await VisualContractBuilderPanel.currentPanel.update();
     return VisualContractBuilderPanel.currentPanel;
   }
@@ -58,16 +72,18 @@ export class VisualContractBuilderPanel {
   private constructor(
     panel: vscode.WebviewPanel,
     onStartContract?: (name: string) => Promise<void>,
+    getLiveContext?: () => VisualBuilderLiveContext,
     initialEditorText?: string
   ) {
     this.panel = panel;
     this.onStartContract = onStartContract;
+    this.getLiveContext = getLiveContext;
     this.initialEditorText = initialEditorText;
 
     this.panel.onDidDispose(() => this.dispose(), null, this.disposables);
 
     this.panel.webview.onDidReceiveMessage(
-      async (message: { command: string; payload?: unknown }) => {
+      async (message: { command: string; payload?: unknown; proposedScope?: { modify: string[]; read_only: string[] } }) => {
         switch (message.command) {
           case "saveAndStart":
             await this.handleSaveAndStart(message.payload);
@@ -78,6 +94,12 @@ export class VisualContractBuilderPanel {
           case "copyPrompt":
             await this.handleCopyPrompt(message.payload);
             break;
+          case "autoScope":
+            await this.handleAutoScope();
+            break;
+          case "previewImpact":
+            await this.handlePreviewImpact(message.proposedScope);
+            break;
           case "refreshContext":
             await this.update();
             break;
@@ -86,6 +108,38 @@ export class VisualContractBuilderPanel {
       null,
       this.disposables
     );
+  }
+
+  private async handleAutoScope(): Promise<void> {
+    const root = await this.resolveRoot();
+    const modifiedFiles = this.getLiveContext?.().modifiedFiles ?? [];
+    const openTabs: string[] = [];
+    if (root && vscode.window.tabGroups?.all) {
+      for (const group of vscode.window.tabGroups.all) {
+        for (const tab of group.tabs) {
+          const input = tab.input as { uri?: vscode.Uri } | undefined;
+          if (input?.uri?.scheme === "file") {
+            const rel = path.relative(root, input.uri.fsPath).replace(/\\/g, "/");
+            if (rel && !rel.startsWith("..") && !path.isAbsolute(rel)) openTabs.push(rel);
+          }
+        }
+      }
+    }
+    const paths = suggestAutoScope(modifiedFiles, openTabs);
+    await this.panel.webview.postMessage?.({ type: "autoScopeResult", paths });
+  }
+
+  private async handlePreviewImpact(proposedScope?: { modify: string[]; read_only: string[] }): Promise<void> {
+    if (!proposedScope) return;
+    const live = this.getLiveContext?.();
+    const modifiedFiles = live?.modifiedFiles ?? [];
+    const currentScope = live?.currentScope ?? { modify: [], read_only: [] };
+    const preview = calculateScopeImpact(modifiedFiles, currentScope, proposedScope);
+    await this.panel.webview.postMessage?.({
+      type: "impactResult",
+      modifiedCount: modifiedFiles.length,
+      preview
+    });
   }
 
   public dispose(): void {
@@ -538,12 +592,63 @@ export class VisualContractBuilderPanel {
       gap: 6px;
       margin-top: 4px;
     }
+    .preset-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 10px;
+      margin-top: 8px;
+    }
+    .preset-card {
+      background: var(--card-bg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 10px 12px;
+      cursor: pointer;
+      text-align: left;
+      color: var(--fg);
+      font-family: inherit;
+    }
+    .preset-card:hover {
+      border-color: var(--accent);
+    }
+    .preset-card strong { display: block; font-size: 12px; color: var(--accent); margin-bottom: 3px; }
+    .preset-card span { display: block; font-size: 11px; color: var(--vscode-descriptionForeground); }
+    .notice-box {
+      display: none;
+      padding: 10px 12px;
+      border-radius: 6px;
+      margin-bottom: 14px;
+      font-size: 12px;
+      background: var(--card-bg);
+      border-left: 4px solid var(--accent);
+    }
+    .notice-error { border-left-color: #f44336; background: rgba(244, 67, 54, 0.12); }
+    .impact-box {
+      margin-top: 10px;
+      padding: 10px 12px;
+      border-radius: 6px;
+      background: var(--card-bg);
+      border: 1px solid var(--border);
+      font-size: 12px;
+      display: none;
+    }
+    .impact-ok { color: #89d185; }
+    .impact-warn { color: #cca700; }
+    .impact-err { color: #f48771; }
   </style>
 </head>
 <body>
   <div class="header">
     <h1>🛡️ Visual Contract Builder</h1>
-    <p>Declare your AI task boundary visually. Generate contracts without writing YAML syntax.</p>
+    <p>Declare your AI task boundary visually. Pick a preset, auto-suggest scope, preview impact, and generate contracts without writing YAML.</p>
+  </div>
+
+  <div id="formNotice" class="notice-box"></div>
+
+  <div class="form-group">
+    <label>Preset Template Gallery</label>
+    <div class="hint">Click a preset to pre-populate scope paths and recommended guardrails:</div>
+    <div id="presetGallery" class="preset-grid"></div>
   </div>
 
   <form id="contractForm">
@@ -563,7 +668,12 @@ export class VisualContractBuilderPanel {
       <label for="modify">Allowed Modify Paths (scope.modify) *</label>
       <div class="hint">One glob pattern per line. Files outside these paths will produce errors if edited.</div>
       <textarea id="modify" placeholder="src/**&#10;test/**" required>src/**&#10;test/**</textarea>
-      ${folderBadges ? `<div class="badge-bar"><span>Presets:</span> ${folderBadges}</div>` : ""}
+      ${folderBadges ? `<div class="badge-bar"><span>Folders:</span> ${folderBadges}</div>` : ""}
+      <div class="badge-bar" style="margin-top: 8px;">
+        <button type="button" class="badge-btn" id="btnAutoScope">✨ Auto-Scope Suggestions (Diff + Open Tabs)</button>
+        <button type="button" class="badge-btn" id="btnPreviewImpact">🔍 Preview Scope Impact</button>
+      </div>
+      <div id="impactPreviewBox" class="impact-box"></div>
     </div>
 
     <div class="form-group">
@@ -611,6 +721,20 @@ export class VisualContractBuilderPanel {
             <span>Evaluates code imports against Mermaid (.mmd) or Draw.io (.drawio) system diagrams.</span>
           </div>
         </div>
+        <div class="checkbox-item">
+          <input type="checkbox" id="forbidApiBreaking" />
+          <div class="checkbox-label">
+            <strong>Forbid API Breaking Changes</strong>
+            <span>Guards exported TS/JS APIs, OpenAPI endpoints, GraphQL fields, and Protobuf tags.</span>
+          </div>
+        </div>
+        <div class="checkbox-item">
+          <input type="checkbox" id="forbidMigrations" />
+          <div class="checkbox-label">
+            <strong>Forbid Destructive Migrations</strong>
+            <span>Blocks DROP TABLE/COLUMN, TRUNCATE, and SQL DDL missing rollback markers.</span>
+          </div>
+        </div>
       </div>
     </div>
 
@@ -651,10 +775,99 @@ export class VisualContractBuilderPanel {
   <script nonce="${nonce}">
     const vscode = acquireVsCodeApi();
     const diagramsData = ${escapeJsonForScript(context.diagrams)};
+    const presetsData = ${escapeJsonForScript(CONTRACT_PRESETS)};
 
     const archDriftCheckbox = document.getElementById('forbidArchDrift');
     const diagramGroup = document.getElementById('diagramGroup');
     const diagramSelect = document.getElementById('diagram');
+    const formNotice = document.getElementById('formNotice');
+
+    function showNotice(msg, isError) {
+      formNotice.textContent = msg;
+      formNotice.style.display = 'block';
+      formNotice.className = isError ? 'notice-box notice-error' : 'notice-box';
+    }
+
+    function renderPresetGallery() {
+      const gallery = document.getElementById('presetGallery');
+      gallery.replaceChildren();
+      for (const preset of presetsData) {
+        const card = document.createElement('button');
+        card.type = 'button';
+        card.className = 'preset-card';
+        const title = document.createElement('strong');
+        title.textContent = preset.title;
+        const desc = document.createElement('span');
+        desc.textContent = preset.description;
+        card.append(title, desc);
+        card.addEventListener('click', () => applyPreset(preset));
+        gallery.appendChild(card);
+      }
+    }
+
+    function applyPreset(preset) {
+      document.getElementById('name').value = preset.id;
+      document.getElementById('intent').value = preset.title;
+      document.getElementById('modify').value = preset.scope.modify.join('\\n');
+      document.getElementById('readOnly').value = preset.scope.read_only.join('\\n');
+      document.getElementById('symbols').value = (preset.scope.modify_symbols || []).join(', ');
+      const forbid = new Set(preset.forbid || []);
+      document.getElementById('forbidTestWeakening').checked = forbid.has('test_weakening');
+      document.getElementById('forbidNewDeps').checked = forbid.has('new_dependencies');
+      document.getElementById('forbidHighRisk').checked = forbid.has('high_risk_files');
+      archDriftCheckbox.checked = forbid.has('architecture_drift');
+      document.getElementById('forbidApiBreaking').checked = forbid.has('api_breaking_changes');
+      document.getElementById('forbidMigrations').checked = forbid.has('destructive_migrations');
+      diagramGroup.style.display = archDriftCheckbox.checked ? 'block' : 'none';
+      showNotice('Applied preset "' + preset.title + '". Adjust paths as needed.', false);
+    }
+
+    renderPresetGallery();
+
+    document.getElementById('btnAutoScope').addEventListener('click', () => {
+      vscode.postMessage({ command: 'autoScope' });
+    });
+
+    document.getElementById('btnPreviewImpact').addEventListener('click', () => {
+      const modifyLines = document.getElementById('modify').value.split('\\n').map(l => l.trim()).filter(Boolean);
+      const readOnlyLines = document.getElementById('readOnly').value.split('\\n').map(l => l.trim()).filter(Boolean);
+      vscode.postMessage({ command: 'previewImpact', proposedScope: { modify: modifyLines, read_only: readOnlyLines } });
+    });
+
+    window.addEventListener('message', (event) => {
+      const msg = event.data;
+      if (!msg) return;
+      if (msg.type === 'autoScopeResult') {
+        const paths = msg.paths || [];
+        if (paths.length === 0) {
+          showNotice('No modified files or open workspace tabs detected for auto-scope.', false);
+          return;
+        }
+        const textarea = document.getElementById('modify');
+        const current = textarea.value.split('\\n').map(l => l.trim()).filter(Boolean);
+        const merged = [...new Set([...current, ...paths])];
+        textarea.value = merged.join('\\n');
+        showNotice('Added ' + paths.length + ' suggested path(s) from Git diff & open tabs.', false);
+      } else if (msg.type === 'impactResult') {
+        const box = document.getElementById('impactPreviewBox');
+        const p = msg.preview || { flippedToError: [], flippedToWarning: [], flippedToCompliant: [] };
+        box.style.display = 'block';
+        box.replaceChildren();
+        const header = document.createElement('div');
+        header.style.fontWeight = '600';
+        header.textContent = 'Impact Preview (' + (msg.modifiedCount || 0) + ' modified file(s) evaluated):';
+        box.appendChild(header);
+        const addList = (label, items, cls) => {
+          const row = document.createElement('div');
+          row.className = cls;
+          row.textContent = label + ': ' + (items.length ? items.join(', ') : 'none');
+          box.appendChild(row);
+        };
+        addList('→ Compliant', p.flippedToCompliant, 'impact-ok');
+        addList('→ Warning (outside modify)', p.flippedToWarning, 'impact-warn');
+        addList('→ Error (read-only)', p.flippedToError, 'impact-err');
+      }
+    });
 
     if (diagramSelect) {
       diagramSelect.addEventListener('change', () => renderSelectedDiagramNodes());
@@ -755,13 +968,13 @@ export class VisualContractBuilderPanel {
       const name = document.getElementById('name').value.trim();
       const intent = document.getElementById('intent').value.trim();
       if (!name || !intent) {
-        alert('Please fill in both Contract Name and Task Intent.');
+        showNotice('Please fill in both Contract Name and Task Intent.', true);
         return null;
       }
 
       const modifyLines = document.getElementById('modify').value.split('\\n').map(l => l.trim()).filter(Boolean);
       if (modifyLines.length === 0) {
-        alert('At least one modify path must be specified.');
+        showNotice('At least one modify path must be specified.', true);
         return null;
       }
 
@@ -773,6 +986,8 @@ export class VisualContractBuilderPanel {
       if (document.getElementById('forbidNewDeps').checked) forbid.push('new_dependencies');
       if (document.getElementById('forbidHighRisk').checked) forbid.push('high_risk_files');
       if (archDriftCheckbox.checked) forbid.push('architecture_drift');
+      if (document.getElementById('forbidApiBreaking').checked) forbid.push('api_breaking_changes');
+      if (document.getElementById('forbidMigrations').checked) forbid.push('destructive_migrations');
 
       const allowExceptions = document.getElementById('allowExceptions').checked;
 
@@ -791,7 +1006,7 @@ export class VisualContractBuilderPanel {
       if (archDriftCheckbox.checked) {
         const diagramPath = document.getElementById('diagram').value;
         if (!diagramPath) {
-          alert('Please select an architecture diagram or uncheck Enforce Architecture Boundaries.');
+          showNotice('Please select an architecture diagram or uncheck Enforce Architecture Boundaries.', true);
           return null;
         }
         const diagram = diagramsData.find(d => d.path === diagramPath);

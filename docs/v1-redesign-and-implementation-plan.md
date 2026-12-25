@@ -2,7 +2,7 @@
 
 > **Date:** 2026-12-25  
 > **Baseline Audited:** `v0.4.8` (`Intent-Contract-VS-EXT`)  
-> **Current Progress:** **Phase 0 (`v0.4.9`), Phase 1 (`v0.5.0`), Phase 2 (`v0.6.0`), & Phase 3 (`v0.7.0` — Developer Cockpit & Native VS Code Experience) complete (22/22 test files, 176/176 tests green, VSIX 2.33 MB)**  
+> **Current Progress:** **Phase 0 (`v0.4.9`), Phase 1 (`v0.5.0`), Phase 2 (`v0.6.0`), & Phase 3 (`v0.7.0` — Developer Cockpit, including inline gutters, AST Restore Symbol & embedded Visual Builder v2) complete (22/22 test files, 178/178 tests green)**  
 > **Goal:** Eliminate all P0 correctness, security, and trust loopholes discovered in the `v0.4.8` audit, redesign the core into a unified multi-root hierarchical policy engine, and deliver best-in-class controls for **Application Architects**, **Developers**, and **Testers / QA / SDETs**.
 
 ---
@@ -360,7 +360,7 @@ flowchart TD
     - Added `revertHunkToBaseline()` (`src/git/revert.ts`), `revertIntentHunk()` (`src/runtime/contracts.ts`), and `intentContract.revertHunk` restoring only the single diff hunk containing `targetLine` while preserving other edits in the file.
     - Added `IntentContractHoverProvider` (`src/ui/hoverProvider.ts`) showing the enforcing policy tier/detector/rule with clickable `Revert Hunk`, `Open Diff`, `Add to Scope`, `Waive`, and `Revert File` links.
     - Kept `Revert File` as an explicit secondary option.
-    - [ ] Inline diff gutter decorations and AST-level `Restore Symbol` (follow-up enhancement with Phase 4 AST adapter).
+    - [x] Added inline diff gutter decorations (`src/ui/gutterDecorations.ts`: `IntentGutterDecorator` with error, warning, and modified-hunk bars) and AST-level `Restore Symbol` (`src/ast/tsSymbols.ts`: `extractTsSymbols`, `restoreSymbolFromBaseline`, `revertIntentSymbol`, `intentContract.restoreSymbol`, and hover action link for JS/TS files).
   - [x] **Enhanced Diagnostics:**
     - Populated `diagnostic.relatedInformation` in `src/ui/diagnostics.ts` linking straight to the enforcing diagram or contract/policy YAML.
     - Kept full-line range (`0..MAX_SAFE_INTEGER`).
@@ -383,7 +383,7 @@ Split the single tree (`src/ui/treeView.ts`) into 4 focused views inside `intent
   - [x] Converted `MissionControlDashboardPanel` (`src/ui/dashboard.ts`) to static shell HTML + incremental `postMessage` (`updateState`) with inline session **trend sparkline SVG**, `Copy PR Summary` button, and clickable finding rows that jump to editor file/line (zero unsafe `innerHTML`).
   - [x] Added **Preset Template Gallery** (`src/ui/presets.ts`: `Bugfix (Single File)`, `Feature Slice (Code + Tests)`, `Strict Refactor (Freeze Tests)`, `Docs Only`, `Dependency Upgrade`, `Security Hotfix`) exposed via `intentContract.applyPreset`.
   - [x] Added **Auto-Scope Suggestion** (`suggestAutoScope`) and **Impact Preview** (`calculateScopeImpact`) helpers in `src/ui/presets.ts` (unit-tested in `test/core/phase3.test.ts`).
-  - [ ] Embed interactive Preset Gallery / Auto-Scope / Impact Preview panels directly inside the `VisualContractBuilderPanel` webview UI (follow-up UI polish).
+  - [x] Embedded interactive **Preset Template Gallery**, **Auto-Scope Suggestions** (Git diff + open tabs), **Impact Preview**, `api_breaking_changes` / `destructive_migrations` checkboxes, and inline `#formNotice` validation directly inside `VisualContractBuilderPanel` (`src/ui/visualBuilder.ts`, replacing native `alert()` calls).
 
 ### 3.5 Native VS Code Chat & Pre-Edit Agent Hooks
 - **Tasks:**

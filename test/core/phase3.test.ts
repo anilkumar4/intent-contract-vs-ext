@@ -24,12 +24,41 @@ vi.mock("vscode", () => {
   class MockThemeColor {
     constructor(public id: string) {}
   }
+  class MockRange {
+    constructor(public startLine: number, public startChar: number, public endLine: number, public endChar: number) {}
+  }
+  const panels: Array<{ webview: { html: string; cspSource: string; onDidReceiveMessage: () => void; postMessage: () => Promise<boolean> } }> = [];
   return {
     EventEmitter: MockEventEmitter,
     TreeItem: MockTreeItem,
     TreeItemCollapsibleState: { None: 0, Collapsed: 1 },
     ThemeIcon: MockThemeIcon,
     ThemeColor: MockThemeColor,
+    Range: MockRange,
+    OverviewRulerLane: { Left: 1, Right: 4 },
+    ViewColumn: { One: 1, Beside: 2 },
+    window: {
+      activeTextEditor: undefined,
+      visibleTextEditors: [],
+      createTextEditorDecorationType: (opts: unknown) => ({ opts, dispose: vi.fn() }),
+      createWebviewPanel: () => {
+        const panel = {
+          webview: {
+            html: "",
+            cspSource: "vscode-webview://local",
+            onDidReceiveMessage: vi.fn(),
+            postMessage: vi.fn(async () => true)
+          },
+          onDidDispose: vi.fn(),
+          reveal: vi.fn(),
+          dispose: vi.fn()
+        };
+        panels.push(panel);
+        return panel;
+      },
+      __panels: panels
+    },
+    workspace: { workspaceFolders: [] },
     Uri: { file: (fsPath: string) => ({ scheme: "file", fsPath }) }
   };
 });
@@ -40,6 +69,9 @@ import { saveCheckpoint, listCheckpoints, rollbackToCheckpoint, deleteCheckpoint
 import { diffTrees } from "../../src/git/diff";
 import { createWorkingTreeSnapshot } from "../../src/git/snapshot";
 import { IntentFileDecorationProvider } from "../../src/ui/fileDecorations";
+import { IntentGutterDecorator } from "../../src/ui/gutterDecorations";
+import { VisualContractBuilderPanel } from "../../src/ui/visualBuilder";
+import { extractTsSymbols, restoreSymbolFromBaseline } from "../../src/ast/tsSymbols";
 import { FindingsTreeProvider, personaForFinding } from "../../src/ui/treeView";
 import { CONTRACT_PRESETS, calculateScopeImpact, suggestAutoScope } from "../../src/ui/presets";
 import { generatePrContractSummary } from "../../src/state/prSummary";
@@ -231,5 +263,101 @@ describe("Phase 3 — Developer Cockpit & Native VS Code Experience", () => {
       hooks?: { PreToolUse?: unknown[] };
     };
     expect(settings2.hooks?.PreToolUse).toHaveLength(1);
+  });
+
+  it("extracts TS AST symbols and restores individual modified, added, or deleted symbols cleanly", async () => {
+    const base = [
+      "export function keepMe(x: number): number {",
+      "  return x + 1;",
+      "}",
+      "",
+      "export function changeMe(x: number): number {",
+      "  return x * 2;",
+      "}",
+      "",
+      "export function deletedFn(): string {",
+      '  return "original";',
+      "}",
+      ""
+    ].join("\n");
+
+    const current = [
+      "export function keepMe(x: number): number {",
+      "  return x + 99;",
+      "}",
+      "",
+      "export function changeMe(x: number): number {",
+      "  return x * 100;",
+      "}",
+      "",
+      "export function addedSneaky(): boolean {",
+      "  return true;",
+      "}",
+      ""
+    ].join("\n");
+
+    const symbols = await extractTsSymbols(base, "src/math.ts");
+    expect(symbols.map((s) => s.qualifiedName)).toEqual(["keepMe", "changeMe", "deletedFn"]);
+
+    // 1. Restore modified function by line number — keepMe stays edited!
+    const replaced = await restoreSymbolFromBaseline(base, current, "src/math.ts", 6);
+    expect(replaced).toMatchObject({ restored: true, symbolName: "changeMe", action: "replaced" });
+    expect(replaced.content).toContain("return x + 99;");
+    expect(replaced.content).toContain("return x * 2;");
+
+    // 2. Remove newly added symbol
+    const removed = await restoreSymbolFromBaseline(base, replaced.content, "src/math.ts", "addedSneaky");
+    expect(removed).toMatchObject({ restored: true, symbolName: "addedSneaky", action: "removed_added" });
+    expect(removed.content).not.toContain("addedSneaky");
+
+    // 3. Reinsert deleted symbol
+    const reinserted = await restoreSymbolFromBaseline(base, removed.content, "src/math.ts", "deletedFn");
+    expect(reinserted).toMatchObject({ restored: true, symbolName: "deletedFn", action: "reinserted_deleted" });
+    expect(reinserted.content).toContain('return "original";');
+
+    // Gutter decorator applies error, warning, and modified hunk ranges without touching lines outside repo
+    const decorator = new IntentGutterDecorator();
+    const setDecorations = vi.fn();
+    decorator.update({
+      root: "/repo",
+      findings: [
+        makeFinding("scope", "src/math.ts", "read_only", "e", "error", "RO", 2, "fix", "src/math.ts"),
+        makeFinding("scope", "src/math.ts", "outside_modify", "e", "warning", "OUT", 5, "fix", "src/math.ts")
+      ],
+      changes: [
+        {
+          status: "M",
+          file: "src/math.ts",
+          binary: false,
+          additions: [],
+          deletions: [],
+          hunks: [{ oldStart: 1, newStart: 1, lines: [{ kind: "add", text: "x", newLine: 3 }] }]
+        }
+      ]
+    });
+    decorator.applyToEditor({
+      document: { uri: vscode.Uri.file("/repo/src/math.ts"), lineCount: 20 },
+      setDecorations
+    } as unknown as vscode.TextEditor);
+    expect(setDecorations).toHaveBeenCalledTimes(3);
+    decorator.dispose();
+  });
+
+  it("embeds Preset Gallery, Auto-Scope, Impact Preview, and inline notices inside VisualContractBuilderPanel", async () => {
+    VisualContractBuilderPanel.currentPanel = undefined;
+    const panel = await VisualContractBuilderPanel.createOrShow(vscode.Uri.file("/ext") as vscode.Uri);
+    const panels = (vscode.window as unknown as { __panels: Array<{ webview: { html: string } }> }).__panels;
+    const html = panels[panels.length - 1].webview.html;
+
+    expect(html).toContain("presetGallery");
+    expect(html).toContain("btnAutoScope");
+    expect(html).toContain("btnPreviewImpact");
+    expect(html).toContain("impactPreviewBox");
+    expect(html).toContain("forbidApiBreaking");
+    expect(html).toContain("forbidMigrations");
+    expect(html).toContain("Content-Security-Policy");
+    expect(html).not.toContain("alert(");
+    expect(html).not.toMatch(/\bonclick=/i);
+    panel.dispose();
   });
 });

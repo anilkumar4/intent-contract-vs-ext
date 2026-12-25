@@ -12,7 +12,7 @@ import type { FileChange, Finding } from "./detectors/types";
 import { diffTrees } from "./git/diff";
 import { createWorkingTreeSnapshot, type SnapshotMode } from "./git/snapshot";
 import { findRepositoryRoot, gitBuffer } from "./git/cli";
-import { ensurePolicyBaselineRef, policyTreeHash, revertIntentFile, revertIntentHunk } from "./runtime/contracts";
+import { ensurePolicyBaselineRef, policyTreeHash, revertIntentFile, revertIntentHunk, revertIntentSymbol } from "./runtime/contracts";
 import { saveCheckpoint, listCheckpoints, rollbackToCheckpoint } from "./git/checkpoints";
 import { readSession, type ContractSession } from "./state/session";
 import { extendWaiverTtl, filterActiveFindings, readWaiversForContract, revokeWaiver, type Waiver } from "./state/waivers";
@@ -25,6 +25,7 @@ import { ContractStatusBar } from "./ui/statusBar";
 import { FindingsTreeProvider, type FindingsGroupMode } from "./ui/treeView";
 import { PulseTreeProvider, SessionScopeTreeProvider, WaiversDebtTreeProvider } from "./ui/sidebarViews";
 import { IntentFileDecorationProvider } from "./ui/fileDecorations";
+import { IntentGutterDecorator } from "./ui/gutterDecorations";
 import { IntentContractHoverProvider } from "./ui/hoverProvider";
 import { registerChatAndLmIntegration } from "./ui/chatIntegration";
 import { CONTRACT_PRESETS } from "./ui/presets";
@@ -59,6 +60,7 @@ let sessionTreeProvider: SessionScopeTreeProvider;
 let waiversTreeProvider: WaiversDebtTreeProvider;
 let pulseTreeProvider: PulseTreeProvider;
 let fileDecorationProvider: IntentFileDecorationProvider;
+let gutterDecorator: IntentGutterDecorator;
 let diagnostics: FindingDiagnostics;
 let codeLensProvider: IntentContractCodeLensProvider;
 let architecturePreviewText = "";
@@ -75,6 +77,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   waiversTreeProvider = new WaiversDebtTreeProvider();
   pulseTreeProvider = new PulseTreeProvider();
   fileDecorationProvider = new IntentFileDecorationProvider();
+  gutterDecorator = new IntentGutterDecorator();
   diagnostics = new FindingDiagnostics();
   context.subscriptions.push(
     output,
@@ -84,6 +87,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     waiversTreeProvider,
     pulseTreeProvider,
     fileDecorationProvider,
+    gutterDecorator,
     diagnostics
   );
   architecturePreviewEmitter = new vscode.EventEmitter<vscode.Uri>();
@@ -158,9 +162,16 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     vscode.commands.registerCommand("intentContract.openDiff", async (value?: unknown) => openFindingDiff(unwrapFinding(value) ?? await chooseCurrentFinding(), actionContext)),
     vscode.commands.registerCommand("intentContract.openGuide", () => openVibeCodingGuide(context)),
     vscode.commands.registerCommand("intentContract.visualBuilder", () => {
-      return VisualContractBuilderPanel.createOrShow(context.extensionUri, async (name) => {
-        await startContractByName(name);
-      });
+      return VisualContractBuilderPanel.createOrShow(
+        context.extensionUri,
+        async (name) => {
+          await startContractByName(name);
+        },
+        () => ({
+          modifiedFiles: changes.map((c) => (c.newFile ?? c.file).replace(/\\/g, "/")),
+          currentScope: contract ? { modify: contract.scope.modify, read_only: contract.scope.read_only } : undefined
+        })
+      );
     }),
     vscode.commands.registerCommand("intentContract.openWalkthrough", () => {
       return vscode.commands.executeCommand("workbench.action.openWalkthrough", "anilkumar4.intent-contract#intentContractWalkthrough", false);
@@ -295,6 +306,21 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         void vscode.window.showInformationMessage(`Reverted hunk at ${target.file}:${target.line ?? 1} to baseline.`);
       } catch (err) {
         void vscode.window.showErrorMessage(`Could not revert hunk: ${errorMessage(err)}`);
+      }
+    }),
+    vscode.commands.registerCommand("intentContract.restoreSymbol", async (value?: unknown) => {
+      const target = unwrapFinding(value) ?? await chooseCurrentFinding();
+      if (!target || !root) return;
+      try {
+        const res = await revertIntentSymbol(root, target.file, target.line ?? 1);
+        if (!res.restored) {
+          void vscode.window.showWarningMessage(`No AST symbol change found at ${target.file}:${target.line ?? 1}. Try Revert Hunk instead.`);
+          return;
+        }
+        await runCheck("strict");
+        void vscode.window.showInformationMessage(`Restored symbol "${res.symbolName ?? "symbol"}" (${res.action ?? "replaced"}) in ${target.file}.`);
+      } catch (err) {
+        void vscode.window.showErrorMessage(`Could not restore symbol: ${errorMessage(err)}`);
       }
     }),
     vscode.commands.registerCommand("intentContract.groupFindings", async () => {
@@ -501,6 +527,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     }),
     vscode.window.onDidChangeActiveTextEditor((editor) => {
       if (!editor || editor.document.uri.scheme !== "file") return;
+      gutterDecorator.applyToEditor(editor);
       void syncActiveWorkspaceFolder(editor.document.uri);
     }),
     new vscode.Disposable(() => {
@@ -688,6 +715,7 @@ async function stopContract(): Promise<void> {
   latestArchitectureAnalysis = undefined;
   diagnostics.update(undefined, []);
   fileDecorationProvider.update({ root: undefined, contract: undefined, findings: [] });
+  gutterDecorator.update({ root: undefined, findings: [], changes: [] });
   treeProvider.setState(false, [], waivers);
   sessionTreeProvider.update({ findings: [], waivers: new Map() });
   waiversTreeProvider.update({ findings: [], waivers: new Map() });
@@ -861,6 +889,7 @@ async function performCheck(snapshotMode: SnapshotMode = "strict"): Promise<void
       diagramFile: contract.architecture?.diagram
     });
     fileDecorationProvider.update({ root, contract, findings: active });
+    gutterDecorator.update({ root, findings: active, changes: diff.changes });
     treeProvider.setState(true, filteredFindings, nextWaivers);
     sessionTreeProvider.update({ root, session, contract, findings: filteredFindings, waivers: nextWaivers, architectureAnalysis: latestArchitectureAnalysis });
     waiversTreeProvider.update({ root, session, contract, findings: filteredFindings, waivers: nextWaivers, architectureAnalysis: latestArchitectureAnalysis });
