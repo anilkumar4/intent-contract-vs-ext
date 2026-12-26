@@ -7,6 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.1.0] - 2026-12-26
+
+Phase 6 release closing all verified P0 security, trust, policy-kernel, UI/QA, hook, and manifest gaps from the `v1.0.2` deep audit (`29/29` test files, `212/212` tests passing).
+
+### Security
+- **Fail-Closed Policy Kernel (`23c6e90`)**:
+  - Added runtime-only `PolicyGuards` in `mergePolicyStack()` so task `ignore` and `high_risk.exclude` cannot bypass upstream `read_only`, `high_risk.include`, `high_risk.packs`, or `non_waivable_rules`, using path-segment prefix checks (`isPathPrefix`) without sibling-directory collisions.
+  - Locked built-in `DEFAULT_ERROR_RULES` against runtime severity downgrades unless explicitly allowed upstream, and unconditionally rejected `allow_exceptions: false -> true`.
+  - Made `readTierFromTree()` fail closed with `PolicyParseError` and aligned canonical tier discovery across `loader.ts` and `discoverContracts()`.
+  - Tightened `src/contract/schema.ts` (trimmed globs, rejected negation-only `scope.modify`, required both `diagram` and `layers` for `hybrid`, and added ReDoS protection on `require_ticket_pattern`).
+- **Waiver Trust & Signed Receipt v2 (`0836045`)**:
+  - Replaced flat `CODEOWNERS` checks with path-aware last-match-wins matching (`readCodeownersEntries` / `matchCodeownersForFile`) that fails closed when `CODEOWNERS` is missing, empty, or unmatched, and threaded `codeowners` across CLI, runtime, reports, PR summaries, violations, dashboard, CodeLens, actions, status menu, tree view, `PulseTreeProvider`, and extension controllers.
+  - Upgraded `signedReceipt.ts` to `schemaVersion: 2` binding `currentTreeHash`, `baselineTreeHash`, `contractSha256`, `headSha`, `activeTiers`, `keyId`, active-only `waiverCount`, and `activeFindingIdsSha256`. Required an external `--public-key` by default (`--allow-self-signed` opt-in), used `.receipt.json` for non-`.md` outputs, and required companion Markdown verification.
+- **Hover & LM Tool Safety (`1c551bb`, `38bb040`)**:
+  - Scoped `HoverProvider` `md.isTrusted` to `{ enabledCommands }`, escaped Markdown text, passed compact truncated finding payloads, and included `[document.uri]` on `addFileToScope`.
+  - Gated `intent_revert_out_of_scope` behind default `dryRun: true` preview requiring **both** `dryRun: false` and `confirm: true` to mutate files.
+
+### Added
+- **Upstream `scope.max_modify` ceiling** (`outside_max_modify` error in `detectScope()`, synced in `schemas/intent-contract.schema.json`).
+- **Waiver TTL Governance**: `exceptions.require_ttl` and `exceptions.max_waiver_ttl_hours` enforced across waiver creation and `extendWaiverTtl()`, backed by `.intent/.waivers.lock` and atomic temp-rename writes.
+- **Modal Destructive-Action Confirmations**: Added `intentContract.confirmDestructiveActions` (default `true`) protecting `stopContract()`, file/hunk/symbol reverts, and overwrite prompts on architecture diagram / preset writes.
+- **Auto-Update-Safe Hook Launcher**: Routed `preedit`, `precommit`, and `prepush` hooks through unversioned `dist/cli-launcher.js` using semver directory sorting (`compareSemverDirNames()`) and shared `buildStableLauncherScript()`.
+- **Codex & OpenCode Hot-Sync + Manifest Declarations**: Added `AGENTS.md` (no auto-synthesis) and `.opencode/rules/intent-contract.md` targets with MCP-aware verification hints; declared `contributes.yamlValidation` (replacing no-op `jsonValidation`), `contributes.chatParticipants` (`anilkumar4.intent`), and `contributes.languageModelTools`.
+- **Phase 6 Regression Suites**: Added `test/core/phase6-policy.test.ts` (6 tests), `test/core/phase6-trust.test.ts` (4 tests), `test/core/phase6-ui-qa.test.ts` (5 tests), and `test/core/phase6-hooks-manifest.test.ts` (6 tests).
+
+### Fixed
+- **Additive Multi-Tier Architecture Merging**: Merged `architecture.layers`, `forbid_edges`, `rules`, `node_mappings`, and `diagram` additively across tiers, auto-promoting `diagram` + `layers` to `hybrid` and rejecting `can_depend_on` widening or `debt_baseline` replacement.
+- **Self-Inflicted `read_only` History Errors & Report Gaps**: Ignored/excluded `.intent/history.jsonl` in `template.ts` and `snapshot.ts`; added `High-Risk Files` row, `read_only_symbols`, policy-only `dependencies`, `R`/`C`/`T` labels, and active-only PR waiver count to `report.ts`.
+- **Live UI/QA Bugs**: Fixed `snapshotsChanged` exponential doubling (`+= 1`) in `qaMetrics.ts`, ensured `#qaContainer` always renders in Mission Control Dashboard, matched `QuickFix` strictly by `diag.code === f.id` with `Revert` preferred on `read_only`/`outside_max_modify` (dropping unconditional `Open Dashboard`), honored validated hex `?tree=` and `onDidChange` in `BaselineContentProvider`, and refactored `scopeHelpers.ts` onto comment-preserving `yaml.parseDocument()`, `withRepoLock()`, glob-safe `patternCoversTarget()`, and immutable `originalBaselineTreeHash`/`originalBaselineRef`.
+- **Claude Code `PreToolUse` Hook**: Parsed `tool_input.file_path` from stdin JSON with `ELECTRON_RUN_AS_NODE=1` fallback, exit `2` on block, and idempotent upsert.
+
+---
+
 ## [1.0.2] - 2026-12-25
 
 ### Fixed

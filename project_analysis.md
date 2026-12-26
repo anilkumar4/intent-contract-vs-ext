@@ -1,4 +1,4 @@
-# Intent Contract — Project Analysis (`v1.0.2`)
+# Intent Contract — Project Analysis (`v1.1.0`)
 
 ## Executive Summary
 
@@ -49,7 +49,7 @@ flowchart LR
 
 ## Module Breakdown & Exact Source Statistics
 
-Measured directly on `src/` (`83` TypeScript files, `18,068` lines):
+Measured directly on `src/` (`83` TypeScript files, `18,927` lines):
 
 | Directory | Files | Lines | Key Responsibilities |
 | --- | ---: | ---: | --- |
@@ -69,7 +69,7 @@ Measured directly on `src/` (`83` TypeScript files, `18,068` lines):
 | `src/config/` | 2 | 594 | `agentConfig.ts` (Cursor, Antigravity, Claude, Copilot, Codex, OpenCode, `PreToolUse`, Git hooks), `agentSync.ts` |
 | `src/ui/` | 20 | 4,657 | 4-view sidebar, Dashboard v2, Inspector v2 (bundled Mermaid), Visual Builder v2, CodeLens, QuickFix, gutter bars, Explorer badges, hover provider, `@intent` chat/LM integration, presets, file watcher, status HUD |
 | `src/types/` & `src/util/` | 3 | 36 | Shared type declarations and utilities |
-| **Total** | **83** | **18,068** | — |
+| **Total** | **83** | **18,927** | — |
 
 ---
 
@@ -78,9 +78,9 @@ Measured directly on `src/` (`83` TypeScript files, `18,068` lines):
 | Aspect | Verified Detail |
 | --- | --- |
 | **Runtime dependencies** | 3 packages: `picomatch` (`^4.0.2`), `yaml` (`^2.5.1`), `zod` (`^4.6.7`) |
-| **Bundler (`esbuild.mjs`)** | 4 CJS outputs: `dist/extension.js` (`556.87 KB`), `dist/cli.js` (`412.06 KB`), `dist/mcp-server.js` (`381.62 KB`), shared lazy `dist/typescript.js` (`3.4 MB`), plus bundled `media/mermaid.min.js` (`3.18 MB`) |
-| **VSIX Package** | `21` files, **`2.37 MB`** (offline-safe, zero external CDN dependencies) |
-| **Automated Tests** | **25 test files, 191 tests passing** (`vitest run`) |
+| **Bundler (`esbuild.mjs`)** | 4 CJS outputs: `dist/extension.js` (`574.0 KB`), `dist/cli.js` (`425.2 KB`), `dist/mcp-server.js` (`392.8 KB`), shared lazy `dist/typescript.js` (`3.4 MB`), plus bundled `media/mermaid.min.js` (`3.18 MB`) |
+| **VSIX Package** | `21` files, **`2.39 MB`** (offline-safe, zero external CDN dependencies) |
+| **Automated Tests** | **29 test files, 212 tests passing** (`vitest run`) |
 | **Node.js Requirement** | `>= 22.12` |
 | **JSON Schema & Snippets** | `schemas/intent-contract.schema.json` + `snippets/intent-contract.code-snippets` |
 

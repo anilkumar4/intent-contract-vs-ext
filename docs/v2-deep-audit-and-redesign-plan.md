@@ -96,6 +96,8 @@ flowchart TD
 
 ## 3. Phase 6 (`v1.1.0`) — P0 Security, Trust & Silent-Failure Remediation
 
+> **Status: Complete (`v1.1.0` released 2026-12-26)** — PR 1 (`23c6e90`), PR 2 (`0836045`), PR 3 (`1c551bb`), PR 4 (`38bb040`), and PR 5 (`v1.1.0` release: `29/29` test files, `212/212` tests passing).
+
 **Objective:** Close every verified bypass, silent corruption, and live bug discovered in the `v1.0.2` audit before adding new capabilities.
 
 ### 6.1 Policy Merger & Fail-Closed Tier Loading
@@ -324,15 +326,15 @@ flowchart TD
 
 ---
 
-## 9. Recommended First PR Batch (`v1.1.0`)
+## 9. Recommended First PR Batch (`v1.1.0`) — Complete
 
-Execute Phase 6 in **5 focused, low-risk PRs** before starting Phase 7:
+All 5 Phase 6 PRs are implemented, verified, and released in `v1.1.0`:
 
-1. **PR 1 — Fail-Closed Policy Kernel:** Fix `merger.ts` (`ignore`/`exclude`/`packs`/default-error downgrades/`allow_exceptions`/multi-tier `architecture`), fail-closed `loader.ts`, and `schema.ts` tightening + adversarial unit tests.
-2. **PR 2 — Waiver & Receipt Trust:** Path-aware fail-closed `CODEOWNERS` threaded to all CLI/UI surfaces (`report`, `prSummary`, `dashboard`, `codeLens`, `actions`, `statusMenu`, `PulseTreeProvider`), `max_waiver_ttl_hours`, `history.jsonl` / `waivers/` gitignore & snapshot exclusions, and v2 `signedReceipt.ts` external-key requirement.
-3. **PR 3 — Live QA & UI Bugs:** Fix `qaMetrics.ts:56` doubling, `dashboard.ts:454` empty QA panel, `hoverProvider.ts` `isTrusted`, `quickFix.ts` `read_only` default, `baselineContentProvider.ts` `?tree=` + `onDidChange`, and `scopeHelpers.ts` `yaml.parseDocument()` + immutable `originalBaselineRef`.
-4. **PR 4 — Safety Prompts & Auto-Update-Safe Hooks:** Confirmation modals on destructive overwrites/reverts/`stopContract`, Claude Code stdin JSON `PreToolUse` hook, version-independent Git hook launcher, and declared `chatParticipants` / `languageModelTools` with dry-run revert.
-5. **PR 5 — Workspace Hygiene & Release:** Clean stray temp test dirs, fix `report.ts` missing scorecard dimensions, release `v1.1.0`.
+1. **PR 1 — Fail-Closed Policy Kernel (`23c6e90`):** Fix `merger.ts` (`ignore`/`exclude`/`packs`/default-error downgrades/`allow_exceptions`/multi-tier `architecture`), fail-closed `loader.ts`, and `schema.ts` tightening + adversarial unit tests.
+2. **PR 2 — Waiver & Receipt Trust (`0836045`):** Path-aware fail-closed `CODEOWNERS` threaded to all CLI/UI surfaces (`report`, `prSummary`, `dashboard`, `codeLens`, `actions`, `statusMenu`, `PulseTreeProvider`), `max_waiver_ttl_hours`, `history.jsonl` / `waivers/` gitignore & snapshot exclusions, and v2 `signedReceipt.ts` external-key requirement.
+3. **PR 3 — Live QA & UI Bugs (`1c551bb`):** Fix `qaMetrics.ts:56` doubling, `dashboard.ts:454` empty QA panel, `hoverProvider.ts` `isTrusted`, `quickFix.ts` `read_only` default, `baselineContentProvider.ts` `?tree=` + `onDidChange`, and `scopeHelpers.ts` `yaml.parseDocument()` + immutable `originalBaselineRef`.
+4. **PR 4 — Safety Prompts & Auto-Update-Safe Hooks (`38bb040`):** Confirmation modals on destructive overwrites/reverts/`stopContract`, Claude Code stdin JSON `PreToolUse` hook, version-independent Git hook launcher, and declared `chatParticipants` / `languageModelTools` with dry-run revert.
+5. **PR 5 — Workspace Hygiene & Release (`v1.1.0`):** Stray temp test dirs cleaned (`4c3fb00`), `report.ts` missing scorecard dimensions fixed (`0836045`), full test suite green (`29/29` files, `212/212` tests), metadata bumped, and `v1.1.0` released.
 
 ---
 
