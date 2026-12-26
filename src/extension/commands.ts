@@ -97,7 +97,8 @@ export function registerExtensionCommands(context: vscode.ExtensionContext, cont
           findings: controller.getFindings(),
           changes: controller.getChanges(),
           waivers: controller.getWaivers(),
-          codeowners: controller.getCodeowners()
+          codeowners: controller.getCodeowners(),
+          architectureAnalysis: controller.getLatestArchitectureAnalysis()
         }),
         () => controller.runCheck(),
         revertOutOfScopeWithConfirm,

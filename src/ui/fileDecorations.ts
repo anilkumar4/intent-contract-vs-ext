@@ -60,6 +60,9 @@ export class IntentFileDecorationProvider implements vscode.FileDecorationProvid
     if (fileFindings.some((f) => f.detector === "test_weakening" || f.detector === "tautological_tests")) {
       return { badge: "TW", tooltip: "Intent Contract: Test integrity violation", color: new vscode.ThemeColor("list.errorForeground") };
     }
+    if (fileFindings.some((f) => f.detector === "test_impact")) {
+      return { badge: "TI", tooltip: "Intent Contract: Test impact / coverage / quarantine finding", color: new vscode.ThemeColor("list.warningForeground") };
+    }
     if (fileFindings.some((f) => f.detector === "dependencies")) {
       return { badge: "DP", tooltip: "Intent Contract: Dependency policy violation", color: new vscode.ThemeColor("list.warningForeground") };
     }

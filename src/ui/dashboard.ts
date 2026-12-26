@@ -5,6 +5,8 @@ import type { Contract } from "../contract/schema";
 import type { ContractSession } from "../state/session";
 import { filterActiveFindings, type CodeownersInput, type Waiver } from "../state/waivers";
 import { computeQaIntegritySummary, type QaIntegritySummary } from "../qa/qaMetrics";
+import { buildContractCoverageMatrix, checkRequirementTraceability, type ContractCoverageRow } from "../qa/traceability";
+import type { ArchitectureAnalysis } from "../detectors/architectureDrift";
 import { buildCspMeta, createNonce, escapeJsonForScript } from "./webviewSecurity";
 
 export interface DashboardContext {
@@ -15,6 +17,7 @@ export interface DashboardContext {
   changes: FileChange[];
   waivers: Map<string, Waiver>;
   codeowners?: CodeownersInput;
+  architectureAnalysis?: ArchitectureAnalysis;
 }
 
 interface DashboardStatePayload {
@@ -34,6 +37,7 @@ interface DashboardStatePayload {
   revertableCount: number;
   trend: number[];
   qaSummary: QaIntegritySummary;
+  coverageMatrix: ContractCoverageRow[];
   activeFindings: Array<{
     id: string;
     severity: string;
@@ -156,6 +160,11 @@ export class MissionControlDashboardPanel {
             void vscode.commands.executeCommand("intentContract.waiveFinding", target ?? { file: message.file, line: message.line });
             break;
           }
+          case "openFindingDiff": {
+            const target = this.getContext().findings.find((f) => f.file === message.file && (message.line === undefined || (f.line ?? 1) === message.line));
+            void vscode.commands.executeCommand("intentContract.openDiff", target ?? { file: message.file, line: message.line });
+            break;
+          }
           case "revertFindingFile": {
             const target = this.getContext().findings.find((f) => f.file === message.file);
             void vscode.commands.executeCommand("intentContract.revertFile", target ?? { file: message.file });
@@ -219,9 +228,23 @@ export class MissionControlDashboardPanel {
         .filter((f) => f.detector === "scope" && (f.rule === "outside_modify" || f.rule === "read_only"))
         .map((f) => f.file)
     );
-    const testFindings = activeFindings.filter((f) => f.detector === "test_weakening" || f.detector === "tautological_tests");
+    const testFindings = activeFindings.filter((f) => f.detector === "test_weakening" || f.detector === "tautological_tests" || f.detector === "test_impact");
     const depFindings = activeFindings.filter((f) => f.detector === "dependencies");
     const archFindings = activeFindings.filter((f) => f.detector === "architecture_drift");
+    const testSources = ctx.changes
+      .filter((c) => c.status !== "D" && c.afterContent)
+      .map((c) => ({ file: (c.newFile ?? c.file).replace(/\\/g, "/"), content: c.afterContent! }));
+    const traceDetails = ctx.contract?.requirements?.length
+      ? checkRequirementTraceability(ctx.contract.requirements, testSources).details
+      : [];
+    const coverageMatrix = buildContractCoverageMatrix({
+      changes: ctx.changes,
+      findings: ctx.findings,
+      waivers: ctx.waivers,
+      requirements: ctx.contract?.requirements,
+      traceDetails,
+      architectureAnalysis: ctx.architectureAnalysis
+    });
 
     return {
       isActive,
@@ -240,6 +263,7 @@ export class MissionControlDashboardPanel {
       revertableCount: revertableScopeFiles.size,
       trend: [...this.trendHistory],
       qaSummary: computeQaIntegritySummary(ctx.changes, activeFindings),
+      coverageMatrix,
       activeFindings: activeFindings.map((f) => ({
         id: f.id,
         severity: f.severity,
@@ -369,6 +393,8 @@ export class MissionControlDashboardPanel {
   <div id="findingsContainer"></div>
   <div class="section-title" id="qaHeading">QA Integrity Panel</div>
   <div id="qaContainer"></div>
+  <div class="section-title" id="matrixHeading">Contract Coverage Matrix</div>
+  <div id="matrixContainer"></div>
 
   <script type="application/json" id="initialDashboardState">${escapeJsonForScript(initialState)}</script>
   <script nonce="${nonce}">
@@ -491,7 +517,12 @@ export class MissionControlDashboardPanel {
               });
               return b;
             };
-            actionsCell.append(makeAction('Diff', 'jumpToFile'), makeAction('Waive', 'waiveFinding'), makeAction('Revert', 'revertFindingFile'));
+            const isSnapshot = f.rule === 'snapshot_modified' || f.rule === 'snapshot_deleted' || f.rule === 'inline_snapshot_changed';
+            if (isSnapshot) {
+              actionsCell.append(makeAction('Review Diff', 'openFindingDiff'), makeAction('Approve', 'waiveFinding'), makeAction('Revert', 'revertFindingFile'));
+            } else {
+              actionsCell.append(makeAction('Diff', 'openFindingDiff'), makeAction('Waive', 'waiveFinding'), makeAction('Revert', 'revertFindingFile'));
+            }
             tr.append(sev, fileCell, el('td', f.detector), el('td', f.message), actionsCell);
             tbody.appendChild(tr);
           });
@@ -526,6 +557,32 @@ export class MissionControlDashboardPanel {
           qaNodes.push(el('div', 'No test file changes or untested production deltas detected.', 'empty-state'));
         }
         qaContainer.replaceChildren(...qaNodes);
+
+        const matrix = state.coverageMatrix || [];
+        const matrixContainer = document.getElementById('matrixContainer');
+        if (!matrix.length) {
+          matrixContainer.replaceChildren(el('div', 'No modified files in the current session to map yet.', 'empty-state'));
+        } else {
+          const mt = el('table', undefined, 'findings-table');
+          const mth = el('thead');
+          const mhr = el('tr');
+          ['File', 'Requirements', 'Tests', 'Waived', 'Arch Node'].forEach((h) => mhr.appendChild(el('th', h)));
+          mth.appendChild(mhr);
+          const mtb = el('tbody');
+          matrix.forEach((row) => {
+            const tr = el('tr');
+            tr.append(
+              el('td', row.file),
+              el('td', (row.requirements || []).join(', ') || '—'),
+              el('td', (row.tests || []).join(', ') || '—'),
+              el('td', row.waived ? 'Yes' : 'No'),
+              el('td', row.archNode || '—')
+            );
+            mtb.appendChild(tr);
+          });
+          mt.append(mth, mtb);
+          matrixContainer.replaceChildren(mt);
+        }
       };
 
       document.addEventListener('click', (event) => {

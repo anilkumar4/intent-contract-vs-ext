@@ -1,5 +1,6 @@
 import type { DiffHunk, DiffHunkLine, Finding, FileChange } from "./types";
 import { makeFinding } from "./finding";
+import { MultiLangStructuralAdapter } from "../ast/multiLangAdapter";
 
 type Language = "js" | "python";
 type TokenKind = "identifier" | "number" | "string" | "punctuation";
@@ -35,7 +36,7 @@ const tierTwo = new Set([
   "toHaveBeenCalledTimes", "in"
 ]);
 const tierThree = new Set([
-  "toBeDefined", "toBeTruthy", "toBeFalsy", "toHaveBeenCalled", "toBeInstanceOf", "is not None", "is None", "bool", "truthy"
+  "toBeDefined", "toBeTruthy", "toBeFalsy", "toBeNull", "toBeUndefined", "toHaveBeenCalled", "toBeInstanceOf", "is not None", "is None", "bool", "truthy"
 ]);
 
 export function detectTestWeakening(changes: FileChange[]): Finding[] {
@@ -280,22 +281,38 @@ function emitMultiLangWeakening(
     }
   }
 
-  // Empty test block check when full file content is available
+  // AST-based empty test block & skip check when full file content is available
   if (change.afterContent !== undefined) {
-    const emptyRe = lang === "go"
-      ? /func\s+(Test[A-Za-z0-9_]*)\s*\([^)]*\)\s*\{\s*(?:\/\/[^\n]*\s*)*\}/g
-      : lang === "rust"
-        ? /#\[\s*(?:tokio::)?test\b[^\]]*\]\s*(?:async\s+)?fn\s+([A-Za-z0-9_]+)\s*\([^)]*\)\s*\{\s*(?:\/\/[^\n]*\s*)*\}/g
-        : lang === "csharp"
-          ? /\[\s*(?:Fact|Theory|Test|TestMethod)[^\]]*\]\s*(?:public\s+|private\s+)?(?:async\s+)?[A-Za-z0-9_<>]+\s+([A-Za-z0-9_]+)\s*\([^)]*\)\s*\{\s*(?:\/\/[^\n]*\s*)*\}/g
-          : /@(?:Test|ParameterizedTest)[^\n]*\s+(?:public\s+)?(?:void|fun)\s+([A-Za-z0-9_`]+)\s*\([^)]*\)[^{]*\{\s*(?:\/\/[^\n]*\s*)*\}/g;
-    for (const m of change.afterContent.matchAll(emptyRe)) {
-      findings.push(makeFinding(
-        "test_weakening", file, "empty_test_block", m[0].slice(0, 100), "error",
-        `Empty test block "${m[1]}" contains no assertions`,
-        1,
-        "Add meaningful assertions to this test block."
-      ));
+    const adapter = new MultiLangStructuralAdapter();
+    const afterBlocks = adapter.extractTestBlocks(change.afterContent, file);
+    const beforeBlocks = change.beforeContent !== undefined
+      ? adapter.extractTestBlocks(change.beforeContent, file)
+      : [];
+    const beforeSkipped = new Set(beforeBlocks.filter((b) => b.skipped).map((b) => b.name));
+    const beforeEmpty = new Set(beforeBlocks.filter((b) => b.assertions.length === 0).map((b) => b.name));
+    const changedLines = new Set(change.additions.map((a) => a.newLine).filter((n): n is number => n !== undefined));
+    const existingSkipLines = new Set(findings.filter((f) => f.file === file && f.rule === "disabled_test").map((f) => f.line));
+
+    for (const block of afterBlocks) {
+      const touched = change.status === "A" || [...changedLines].some((ln) => ln >= block.startLine && ln <= block.endLine);
+      if (block.skipped && !beforeSkipped.has(block.name) && !existingSkipLines.has(block.startLine) && touched) {
+        findings.push(makeFinding(
+          "test_weakening", file, "disabled_test", `${block.name} (skipped)`, "error",
+          `Added skipped or disabled test marker in ${lang} test "${block.name}"`,
+          block.startLine,
+          "Remove the skip/ignore marker and fix the underlying test failure.",
+          `${lang}_skip:${block.startLine}`
+        ));
+      }
+      const isNewlyEmpty = change.beforeContent !== undefined ? !beforeEmpty.has(block.name) : true;
+      if (block.assertions.length === 0 && (touched || (isNewlyEmpty && change.beforeContent === undefined))) {
+        findings.push(makeFinding(
+          "test_weakening", file, "empty_test_block", `${block.name} (no assertions)`, "error",
+          `Empty test block "${block.name}" contains no assertions`,
+          block.startLine,
+          "Add meaningful assertions to this test block."
+        ));
+      }
     }
   }
 }
@@ -449,7 +466,15 @@ function emitInlineSnapshotChanges(findings: Finding[], file: string, hunk: Diff
 function findDisabledTests(tokens: Token[], language: Language): Array<{ label: string; line: number }> {
   const markers: Array<{ label: string; line: number }> = [];
   if (language === "js") {
-    const known = ["it.skip", "test.skip", "describe.skip", "it.only", "test.only", "describe.only", "xit", "xtest", "xdescribe", "it.todo", "test.todo", "it.concurrent.skip", "test.concurrent.skip"];
+    const known = [
+      "it.skip", "test.skip", "describe.skip",
+      "it.only", "test.only", "describe.only",
+      "it.skipIf", "test.skipIf", "describe.skipIf",
+      "it.runIf", "test.runIf", "describe.runIf",
+      "test.fixme", "it.fixme", "it.failing", "test.failing",
+      "xit", "xtest", "xdescribe", "fit", "ftest", "fdescribe",
+      "it.todo", "test.todo", "it.concurrent.skip", "test.concurrent.skip"
+    ];
     for (let index = 0; index < tokens.length; index += 1) {
       for (const marker of known) {
         const sequence = marker.split(".");
@@ -466,7 +491,10 @@ function findDisabledTests(tokens: Token[], language: Language): Array<{ label: 
       ["@", "pytest", ".", "mark", ".", "xfail"],
       ["@", "unittest", ".", "skip"],
       ["@", "unittest", ".", "skipIf"],
-      ["pytest", ".", "skip", "("]
+      ["pytest", ".", "skip", "("],
+      ["marks", "=", "pytest", ".", "mark", ".", "skip"],
+      ["marks", "=", "pytest", ".", "mark", ".", "skipif"],
+      ["marks", "=", "pytest", ".", "mark", ".", "xfail"]
     ];
     for (let index = 0; index < tokens.length; index += 1) {
       for (const marker of pythonMarkers) {
@@ -753,16 +781,27 @@ function isCallExpression(tokens: Token[], name: string): boolean {
 function isTriviallyTrue(assertion: Assertion): boolean {
   if (assertion.language === "js") {
     const actual = normalizeTokens(assertion.source.slice(2, matchingIndex(assertion.source, 1, "(", ")")));
+    const expectedRaw = normalizeTokens(assertion.args[0] ?? []);
     const expected = primitiveLiteral(assertion.args[0]);
-    if (assertion.matcher === "toBeTruthy" && actual === "true") return true;
-    return assertion.matcher === "toBe" && expected !== undefined && expected === actual && ["true", "false", "1"].includes(actual);
+    if (assertion.matcher === "toBeTruthy") return (!assertion.negated && actual === "true") || (assertion.negated && ["false", "null", "undefined", "0", "\"\"", "''"].includes(actual));
+    if (assertion.matcher === "toBeFalsy") return (!assertion.negated && ["false", "null", "undefined", "0", "\"\"", "''"].includes(actual)) || (assertion.negated && actual === "true");
+    if (assertion.matcher === "toBeNull") return (!assertion.negated && actual === "null") || (assertion.negated && actual !== "" && ["undefined", "true", "false"].includes(actual));
+    if (assertion.matcher === "toBeUndefined") return !assertion.negated && actual === "undefined";
+    if (assertion.matcher === "toBe" || assertion.matcher === "toEqual" || assertion.matcher === "toStrictEqual") {
+      if (!assertion.negated && actual.length > 0 && actual === expectedRaw) return true;
+      if (!assertion.negated && expected !== undefined && expected === actual && ["true", "false", "1", "null"].includes(actual)) return true;
+    }
+    return false;
   }
 
   const actual = assertion.target;
+  const expectedRaw = normalizeTokens(assertion.args[0] ?? []);
   if (assertion.matcher === "truthy") return (!assertion.negated && actual === "True") || (assertion.negated && actual === "False");
+  if (assertion.matcher === "is None") return !assertion.negated && actual === "None";
   if (assertion.matcher === "==") {
     const expected = primitiveLiteral(assertion.args[0]);
-    return !assertion.negated && expected !== undefined && expected === actual && ["True", "False", "1"].includes(actual);
+    if (!assertion.negated && actual.length > 0 && actual === expectedRaw) return true;
+    return !assertion.negated && expected !== undefined && expected === actual && ["True", "False", "1", "None"].includes(actual);
   }
   return false;
 }

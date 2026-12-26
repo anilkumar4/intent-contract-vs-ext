@@ -19,6 +19,210 @@ const EXT_TO_LANG: Record<string, SupportedMultiLang> = {
   ".rs": "rust"
 };
 
+interface ScanState {
+  inBlockComment: boolean;
+  inGoRawString: boolean;
+  inCSharpVerbatim: boolean;
+  rustRawHashes: number | null;
+  pyTripleQuote: string | null;
+}
+
+function createScanState(): ScanState {
+  return {
+    inBlockComment: false,
+    inGoRawString: false,
+    inCSharpVerbatim: false,
+    rustRawHashes: null,
+    pyTripleQuote: null
+  };
+}
+
+/**
+ * Strips comments and replaces string contents with spaces while keeping line
+ * length stable, preserving URLs ("https://...") and hex colors ("#fff").
+ */
+function maskLine(line: string, lang: SupportedMultiLang, state: ScanState, keepStrings = false): string {
+  const out: string[] = [];
+  let i = 0;
+
+  while (i < line.length) {
+    const ch = line[i];
+    const next = line[i + 1] ?? "";
+
+    if (lang === "python") {
+      if (state.pyTripleQuote) {
+        if (line.startsWith(state.pyTripleQuote, i)) {
+          out.push(keepStrings ? state.pyTripleQuote : "   ");
+          i += 3;
+          state.pyTripleQuote = null;
+        } else {
+          out.push(keepStrings ? ch : " ");
+          i += 1;
+        }
+        continue;
+      }
+      if (ch === "#") break;
+      if (ch === "'" || ch === "\"") {
+        const triple = ch.repeat(3);
+        if (line.startsWith(triple, i)) {
+          out.push(keepStrings ? triple : "   ");
+          i += 3;
+          state.pyTripleQuote = triple;
+          continue;
+        }
+        const quote = ch;
+        out.push(keepStrings ? ch : " ");
+        i += 1;
+        while (i < line.length) {
+          if (line[i] === "\\") {
+            out.push(keepStrings ? line.slice(i, i + 2) : "  ");
+            i += 2;
+            continue;
+          }
+          if (line[i] === quote) {
+            out.push(keepStrings ? quote : " ");
+            i += 1;
+            break;
+          }
+          out.push(keepStrings ? line[i] : " ");
+          i += 1;
+        }
+        continue;
+      }
+      out.push(ch);
+      i += 1;
+      continue;
+    }
+
+    // Brace languages
+    if (state.inBlockComment) {
+      if (ch === "*" && next === "/") {
+        state.inBlockComment = false;
+        out.push("  ");
+        i += 2;
+      } else {
+        out.push(" ");
+        i += 1;
+      }
+      continue;
+    }
+    if (state.inGoRawString) {
+      if (ch === "`") {
+        state.inGoRawString = false;
+        out.push(keepStrings ? "`" : " ");
+      } else {
+        out.push(keepStrings ? ch : " ");
+      }
+      i += 1;
+      continue;
+    }
+    if (state.inCSharpVerbatim) {
+      if (ch === "\"" && next === "\"") {
+        out.push(keepStrings ? "\"\"" : "  ");
+        i += 2;
+      } else if (ch === "\"") {
+        state.inCSharpVerbatim = false;
+        out.push(keepStrings ? "\"" : " ");
+        i += 1;
+      } else {
+        out.push(keepStrings ? ch : " ");
+        i += 1;
+      }
+      continue;
+    }
+    if (state.rustRawHashes !== null) {
+      const closeDelim = "\"" + "#".repeat(state.rustRawHashes);
+      if (line.startsWith(closeDelim, i)) {
+        out.push(keepStrings ? closeDelim : " ".repeat(closeDelim.length));
+        i += closeDelim.length;
+        state.rustRawHashes = null;
+      } else {
+        out.push(keepStrings ? ch : " ");
+        i += 1;
+      }
+      continue;
+    }
+
+    if (ch === "/" && next === "/") break;
+    if (ch === "/" && next === "*") {
+      state.inBlockComment = true;
+      out.push("  ");
+      i += 2;
+      continue;
+    }
+    if (lang === "go" && ch === "`") {
+      state.inGoRawString = true;
+      out.push(keepStrings ? "`" : " ");
+      i += 1;
+      continue;
+    }
+    if (lang === "csharp" && ch === "@" && next === "\"") {
+      state.inCSharpVerbatim = true;
+      out.push(keepStrings ? "@\"" : "  ");
+      i += 2;
+      continue;
+    }
+    if (lang === "rust" && ch === "r" && (next === "\"" || next === "#")) {
+      let hashes = 0;
+      let cursor = i + 1;
+      while (line[cursor] === "#") { hashes += 1; cursor += 1; }
+      if (line[cursor] === "\"") {
+        state.rustRawHashes = hashes;
+        out.push(keepStrings ? line.slice(i, cursor + 1) : " ".repeat(cursor + 1 - i));
+        i = cursor + 1;
+        continue;
+      }
+    }
+    if (ch === "\"") {
+      out.push(keepStrings ? "\"" : " ");
+      i += 1;
+      while (i < line.length) {
+        if (line[i] === "\\") {
+          out.push(keepStrings ? line.slice(i, i + 2) : "  ");
+          i += 2;
+          continue;
+        }
+        if (line[i] === "\"") {
+          out.push(keepStrings ? "\"" : " ");
+          i += 1;
+          break;
+        }
+        out.push(keepStrings ? line[i] : " ");
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === "'" && (lang === "rust" || lang === "java" || lang === "kotlin" || lang === "csharp" || lang === "go")) {
+      // Rust lifetime like 'a shouldn't swallow the rest of the line
+      if (lang === "rust" && /[A-Za-z_]/.test(next) && line[i + 2] !== "'") {
+        out.push(ch);
+        i += 1;
+        continue;
+      }
+      out.push(keepStrings ? "'" : " ");
+      i += 1;
+      while (i < line.length) {
+        if (line[i] === "\\") {
+          out.push(keepStrings ? line.slice(i, i + 2) : "  ");
+          i += 2;
+          continue;
+        }
+        if (line[i] === "'") {
+          out.push(keepStrings ? "'" : " ");
+          i += 1;
+          break;
+        }
+        out.push(keepStrings ? line[i] : " ");
+        i += 1;
+      }
+      continue;
+    }
+    out.push(ch);
+    i += 1;
+  }
+  return out.join("");
+}
+
 export function multiLangForFile(file: string): SupportedMultiLang | undefined {
   return EXT_TO_LANG[path.extname(file).toLowerCase()];
 }
@@ -46,26 +250,48 @@ export class MultiLangStructuralAdapter implements LanguageAstAdapter {
     const lang = multiLangForFile(file);
     if (!lang) return [];
     const lines = source.split(/\r?\n/);
+    const state = createScanState();
     const refs: AstImportRef[] = [];
+    let inGoImportBlock = false;
+
     for (let i = 0; i < lines.length; i += 1) {
-      const line = lines[i].trim();
+      const codeOnly = maskLine(lines[i], lang, state, true).trim();
       const lineNum = i + 1;
+      if (!codeOnly) continue;
+
       if (lang === "python") {
-        const m = /^(?:from\s+([.\w]+)\s+import|import\s+([.\w]+))/.exec(line);
+        const m = /^(?:from\s+([.\w]+)\s+import|import\s+([.\w]+))/.exec(codeOnly);
         if (m) refs.push({ specifier: m[1] ?? m[2], line: lineNum });
       } else if (lang === "go") {
-        const m = /^(?:import\s+)?(?:[\w.]+\s+)?"([^"]+)"/.exec(line);
-        if (m && (line.startsWith("import ") || source.includes("import ("))) {
-          refs.push({ specifier: m[1], line: lineNum });
+        if (inGoImportBlock) {
+          if (codeOnly.startsWith(")")) {
+            inGoImportBlock = false;
+            continue;
+          }
+          const m = /^(?:[\w.]+\s+)?"([^"]+)"/.exec(codeOnly);
+          if (m) refs.push({ specifier: m[1], line: lineNum });
+          continue;
         }
+        if (/^import\s*\(\s*$/.test(codeOnly)) {
+          inGoImportBlock = true;
+          continue;
+        }
+        const singleLineGroup = /^import\s*\(([^)]+)\)/.exec(codeOnly);
+        if (singleLineGroup) {
+          const m = /"([^"]+)"/.exec(singleLineGroup[1]);
+          if (m) refs.push({ specifier: m[1], line: lineNum });
+          continue;
+        }
+        const single = /^import\s+(?:[\w.]+\s+)?"([^"]+)"/.exec(codeOnly);
+        if (single) refs.push({ specifier: single[1], line: lineNum });
       } else if (lang === "java" || lang === "kotlin") {
-        const m = /^import\s+(?:static\s+)?([A-Za-z0-9_.*]+)/.exec(line);
+        const m = /^import\s+(?:static\s+)?([A-Za-z0-9_.*]+)/.exec(codeOnly);
         if (m) refs.push({ specifier: m[1], line: lineNum });
       } else if (lang === "csharp") {
-        const m = /^(?:global\s+)?using\s+(?:static\s+)?([A-Za-z0-9_.]+)\s*;/.exec(line);
+        const m = /^(?:global\s+)?using\s+(?:static\s+)?([A-Za-z0-9_.]+)\s*;/.exec(codeOnly);
         if (m) refs.push({ specifier: m[1], line: lineNum });
       } else if (lang === "rust") {
-        const m = /^(?:pub\s+)?(?:use\s+([A-Za-z0-9_:{}, *]+)|mod\s+([A-Za-z0-9_]+))\s*;/.exec(line);
+        const m = /^(?:pub\s+)?(?:use\s+([A-Za-z0-9_:{}, *]+)|mod\s+([A-Za-z0-9_]+))\s*;/.exec(codeOnly);
         if (m) refs.push({ specifier: (m[1] ?? `self::${m[2]}`).trim(), line: lineNum });
       }
     }
@@ -91,32 +317,39 @@ function lineOffsets(source: string): number[] {
 function extractPythonSymbols(source: string): AstSymbolNode[] {
   const lines = source.split(/\r?\n/);
   const offsets = lineOffsets(source);
+  const state = createScanState();
   const symbols: AstSymbolNode[] = [];
-  let activeClass: { name: string; indent: number } | undefined;
+  const classStack: Array<{ name: string; indent: number }> = [];
 
   for (let i = 0; i < lines.length; i += 1) {
     const raw = lines[i];
-    const trimmed = raw.trim();
-    if (!trimmed || trimmed.startsWith("#")) continue;
+    const masked = maskLine(raw, "python", state, false);
+    const trimmed = masked.trim();
+    if (!trimmed) continue;
     const indent = /^\s*/.exec(raw)?.[0].length ?? 0;
-    if (activeClass && indent <= activeClass.indent) activeClass = undefined;
+    while (classStack.length > 0 && indent <= classStack[classStack.length - 1].indent) {
+      classStack.pop();
+    }
 
     const cls = /^class\s+([A-Za-z_]\w*)/.exec(trimmed);
     const fn = /^(?:async\s+)?def\s+([A-Za-z_]\w*)\s*\(/.exec(trimmed);
     if (!cls && !fn) continue;
 
     let endIdx = i;
+    const innerState = createScanState();
     for (let j = i + 1; j < lines.length; j += 1) {
       const nextRaw = lines[j];
-      if (!nextRaw.trim() || nextRaw.trim().startsWith("#")) continue;
+      const nextMasked = maskLine(nextRaw, "python", innerState, false).trim();
+      if (!nextMasked) continue;
       const nextIndent = /^\s*/.exec(nextRaw)?.[0].length ?? 0;
       if (nextIndent <= indent) break;
       endIdx = j;
     }
 
     const name = (cls?.[1] ?? fn?.[1])!;
-    const qualifiedName = fn && activeClass ? `${activeClass.name}.${name}` : name;
-    const kind = cls ? "class" : activeClass ? "method" : "function";
+    const prefix = classStack.map((c) => c.name).join(".");
+    const qualifiedName = prefix ? `${prefix}.${name}` : name;
+    const kind = cls ? "class" : classStack.length > 0 ? "method" : "function";
     symbols.push({
       name,
       qualifiedName,
@@ -127,7 +360,7 @@ function extractPythonSymbols(source: string): AstSymbolNode[] {
       startOffset: offsets[i] ?? 0,
       endOffset: (offsets[endIdx] ?? 0) + lines[endIdx].length
     });
-    if (cls) activeClass = { name, indent };
+    if (cls) classStack.push({ name, indent });
   }
   return symbols;
 }
@@ -135,29 +368,37 @@ function extractPythonSymbols(source: string): AstSymbolNode[] {
 function extractBraceLangSymbols(source: string, lang: Exclude<SupportedMultiLang, "python">): AstSymbolNode[] {
   const lines = source.split(/\r?\n/);
   const offsets = lineOffsets(source);
+  const state = createScanState();
   const symbols: AstSymbolNode[] = [];
-  const patternFor = (line: string): { kind: AstSymbolNode["kind"]; name: string; exported: boolean } | undefined => {
+  const scopeStack: Array<{ name: string; closeDepth: number }> = [];
+  let braceDepth = 0;
+
+  const patternFor = (line: string): { kind: AstSymbolNode["kind"]; name: string; exported: boolean; isContainer?: boolean } | undefined => {
     if (lang === "go") {
-      const fn = /^func\s+(?:\([^)]*\)\s*)?([A-Za-z_]\w*)\s*\(/.exec(line);
+      const method = /^func\s+\([^)]*\s*\*?([A-Za-z_]\w*)\)\s*([A-Za-z_]\w*)\s*\(/.exec(line);
+      if (method) return { kind: "method", name: method[2], exported: /^[A-Z]/.test(method[2]) };
+      const fn = /^func\s+([A-Za-z_]\w*)\s*\(/.exec(line);
       if (fn) return { kind: "function", name: fn[1], exported: /^[A-Z]/.test(fn[1]) };
       const tp = /^type\s+([A-Za-z_]\w*)\s+(struct|interface)\b/.exec(line);
-      if (tp) return { kind: tp[2] === "interface" ? "interface" : "class", name: tp[1], exported: /^[A-Z]/.test(tp[1]) };
+      if (tp) return { kind: tp[2] === "interface" ? "interface" : "class", name: tp[1], exported: /^[A-Z]/.test(tp[1]), isContainer: true };
     } else if (lang === "rust") {
+      const impl = /^impl(?:<[^>]*>)?\s+(?:[A-Za-z0-9_:<>]+\s+for\s+)?([A-Za-z_]\w*)/.exec(line);
+      if (impl) return { kind: "class", name: impl[1], exported: false, isContainer: true };
       const m = /^(pub(?:\([^)]*\))?\s+)?(?:async\s+)?(fn|struct|enum|trait)\s+([A-Za-z_]\w*)/.exec(line);
       if (m) {
-        const kind = m[2] === "fn" ? "function" : m[2] === "struct" ? "class" : m[2] === "enum" ? "enum" : "interface";
-        return { kind, name: m[3], exported: Boolean(m[1]) };
+        const kind = m[2] === "fn" ? (scopeStack.length > 0 ? "method" : "function") : m[2] === "struct" ? "class" : m[2] === "enum" ? "enum" : "interface";
+        return { kind, name: m[3], exported: Boolean(m[1]), isContainer: m[2] !== "fn" };
       }
     } else if (lang === "kotlin") {
       const cls = /^(?:(?:public|internal|private|open|data|sealed|abstract)\s+)*(class|interface|object)\s+([A-Za-z_]\w*)/.exec(line);
-      if (cls) return { kind: cls[1] === "interface" ? "interface" : "class", name: cls[2], exported: !line.startsWith("private ") };
+      if (cls) return { kind: cls[1] === "interface" ? "interface" : "class", name: cls[2], exported: !line.startsWith("private "), isContainer: true };
       const fn = /^(?:(?:public|internal|private|protected|override|suspend)\s+)*fun\s+(?:<[^>]+>\s*)?([A-Za-z_]\w*)\s*\(/.exec(line);
-      if (fn) return { kind: "function", name: fn[1], exported: !line.startsWith("private ") };
+      if (fn) return { kind: scopeStack.length > 0 ? "method" : "function", name: fn[1], exported: !line.startsWith("private ") };
     } else {
       const cls = /^(?:(?:public|private|protected|internal|static|sealed|abstract|final|partial)\s+)*(class|interface|enum|record|struct)\s+([A-Za-z_]\w*)/.exec(line);
       if (cls) {
         const kind = cls[1] === "interface" ? "interface" : cls[1] === "enum" ? "enum" : "class";
-        return { kind, name: cls[2], exported: line.includes("public ") };
+        return { kind, name: cls[2], exported: line.includes("public "), isContainer: true };
       }
       const m = /^(?:(?:public|private|protected|internal|static|async|virtual|override|synchronized)\s+)+[A-Za-z0-9_<>,[\]?]+\s+([A-Za-z_]\w*)\s*\(/.exec(line);
       if (m && !["if", "for", "while", "switch", "catch"].includes(m[1])) {
@@ -168,20 +409,43 @@ function extractBraceLangSymbols(source: string, lang: Exclude<SupportedMultiLan
   };
 
   for (let i = 0; i < lines.length; i += 1) {
-    const trimmed = lines[i].trim();
-    const match = patternFor(trimmed);
-    if (!match) continue;
-    const endIdx = findMatchingBraceLine(lines, i);
-    symbols.push({
-      name: match.name,
-      qualifiedName: match.name,
-      kind: match.kind,
-      exported: match.exported,
-      startLine: i + 1,
-      endLine: endIdx + 1,
-      startOffset: offsets[i] ?? 0,
-      endOffset: (offsets[endIdx] ?? 0) + lines[endIdx].length
-    });
+    const masked = maskLine(lines[i], lang, state, false);
+    const trimmed = masked.trim();
+    const match = trimmed ? patternFor(trimmed) : undefined;
+    const opens = (masked.match(/\{/g) ?? []).length;
+    const closes = (masked.match(/\}/g) ?? []).length;
+
+    if (match) {
+      const isRustImplHeader = lang === "rust" && /^impl\b/.test(trimmed);
+      if (!isRustImplHeader) {
+        const prefix = scopeStack.map((s) => s.name).join(".");
+        const methodReceiver = lang === "go" ? /^func\s+\([^)]*\s*\*?([A-Za-z_]\w*)\)/.exec(trimmed)?.[1] : undefined;
+        const qualifiedName = methodReceiver
+          ? `${methodReceiver}.${match.name}`
+          : prefix
+            ? `${prefix}.${match.name}`
+            : match.name;
+        const endIdx = findMatchingBraceLine(lines, i, lang);
+        symbols.push({
+          name: match.name,
+          qualifiedName,
+          kind: match.kind,
+          exported: match.exported,
+          startLine: i + 1,
+          endLine: endIdx + 1,
+          startOffset: offsets[i] ?? 0,
+          endOffset: (offsets[endIdx] ?? 0) + lines[endIdx].length
+        });
+      }
+      if (match.isContainer && opens > closes) {
+        scopeStack.push({ name: match.name, closeDepth: braceDepth });
+      }
+    }
+
+    braceDepth += opens - closes;
+    while (scopeStack.length > 0 && braceDepth <= scopeStack[scopeStack.length - 1].closeDepth) {
+      scopeStack.pop();
+    }
   }
   return symbols;
 }
@@ -194,45 +458,54 @@ function extractPythonTestBlocks(source: string): AstTestBlock[] {
     const fn = /^(\s*)(?:async\s+)?def\s+(test_[A-Za-z0-9_]*)\s*\(/.exec(raw);
     if (!fn) continue;
     const indent = fn[1].length;
-    const prevDecorators = [];
+    const prevDecorators: string[] = [];
     for (let d = i - 1; d >= 0 && lines[d].trim().startsWith("@"); d -= 1) {
       prevDecorators.push(lines[d].trim());
     }
-    const skipped = prevDecorators.some((d) => /\b(?:skip|skipif|skipIf|xfail)\b/.test(d));
+    let skipped = prevDecorators.some((d) =>
+      /\b(?:pytest\.mark\.|unittest\.)?(?:skip|skipif|skipIf|xfail)\b/.test(d) ||
+      /\bmarks\s*=\s*(?:\[[^\]]*)?(?:pytest\.mark\.)?(?:skip|skipif|xfail)\b/.test(d)
+    );
     let endIdx = i;
     let ifIndent: number | undefined;
     let tryIndent: number | undefined;
     const assertions: AstAssertionNode[] = [];
     const mocks: AstMockNode[] = [];
+    const bodyState = createScanState();
 
     for (let j = i + 1; j < lines.length; j += 1) {
       const lRaw = lines[j];
-      const trimmed = lRaw.replace(/#.*$/, "").trim();
-      if (!trimmed) continue;
+      const codeWithStrings = maskLine(lRaw, "python", { ...bodyState }, true).trim();
+      const codeNoStrings = maskLine(lRaw, "python", bodyState, false).trim();
+      if (!codeWithStrings) continue;
       const curIndent = /^\s*/.exec(lRaw)?.[0].length ?? 0;
       if (curIndent <= indent) break;
       endIdx = j;
 
       if (ifIndent !== undefined && curIndent <= ifIndent) ifIndent = undefined;
       if (tryIndent !== undefined && curIndent <= tryIndent) tryIndent = undefined;
-      if (/^if\b.*:/.test(trimmed)) ifIndent = curIndent;
-      if (/^try\s*:/.test(trimmed)) tryIndent = curIndent;
+      if (/^if\b.*:/.test(codeNoStrings)) ifIndent = curIndent;
+      if (/^try\s*:/.test(codeNoStrings)) tryIndent = curIndent;
 
-      const patch = /\bpatch\s*\(\s*["']([^"']+)["']/.exec(trimmed);
+      if (/\b(?:pytest\.skip|self\.skipTest|unittest\.skip)\s*\(/.test(codeNoStrings)) {
+        skipped = true;
+      }
+
+      const patch = /\bpatch(?:\.object)?\s*\(\s*["']([^"']+)["']/.exec(codeWithStrings);
       if (patch) mocks.push({ kind: "module_mock", target: patch[1], line: j + 1 });
 
-      if (/^assert\b/.test(trimmed) || /\bpytest\.raises\s*\(/.test(trimmed) || /\bself\.assert[A-Za-z_]*\s*\(/.test(trimmed)) {
-        const matcher = /^(?:assert|pytest\.raises|self\.(assert\w+))/.exec(trimmed)?.[1] ?? (trimmed.includes("==") ? "==" : "assert");
+      if (/^assert\b/.test(codeNoStrings) || /\bpytest\.raises\s*\(/.test(codeNoStrings) || /\bself\.assert[A-Za-z_]*\s*\(/.test(codeNoStrings)) {
+        const matcher = /^(?:assert|pytest\.raises|self\.(assert\w+))/.exec(codeNoStrings)?.[1] ?? (codeNoStrings.includes("==") ? "==" : "assert");
         assertions.push({
           line: j + 1,
-          target: trimmed,
+          target: codeWithStrings,
           matcher,
-          negated: /\bnot\b|!=/.test(trimmed),
+          negated: /\bnot\b|!=/.test(codeNoStrings),
           isAsyncChain: false,
           isAwaitedOrReturned: false,
           inConditional: ifIndent !== undefined,
           inTryCatch: tryIndent !== undefined,
-          rawText: trimmed
+          rawText: codeWithStrings
         });
       }
     }
@@ -255,12 +528,14 @@ function extractBraceLangTestBlocks(source: string, lang: Exclude<SupportedMulti
   const blocks: AstTestBlock[] = [];
   const assertionRegex = assertionRegexFor(lang);
   const skipInBodyRegex = skipBodyRegexFor(lang);
+  const topState = createScanState();
 
   for (let i = 0; i < lines.length; i += 1) {
-    const trimmed = lines[i].trim();
+    const maskedTop = maskLine(lines[i], lang, topState, false).trim();
+    if (!maskedTop) continue;
     const header = testHeaderFor(lines, i, lang);
     if (!header) continue;
-    const endIdx = findMatchingBraceLine(lines, i);
+    const endIdx = findMatchingBraceLine(lines, i, lang);
     const bodyLines = lines.slice(i + 1, endIdx + 1);
     const assertions: AstAssertionNode[] = [];
     const mocks: AstMockNode[] = [];
@@ -269,24 +544,32 @@ function extractBraceLangTestBlocks(source: string, lang: Exclude<SupportedMulti
     let tryDepth = 0;
     let condBraceStack = 0;
     let tryBraceStack = 0;
+    let pendingSingleLineCond = false;
+    const bodyState = createScanState();
 
     for (let k = 0; k < bodyLines.length; k += 1) {
       const lineNum = i + 2 + k;
-      const line = bodyLines[k].replace(/\/\/.*$/, "").trim();
-      if (!line) continue;
-      if (skipInBodyRegex && skipInBodyRegex.test(line)) skipped = true;
+      const codeWithStrings = maskLine(bodyLines[k], lang, { ...bodyState }, true).trim();
+      const codeNoStrings = maskLine(bodyLines[k], lang, bodyState, false).trim();
+      if (!codeNoStrings) continue;
 
-      const opens = (line.match(/\{/g) ?? []).length;
-      const closes = (line.match(/\}/g) ?? []).length;
+      if (skipInBodyRegex && skipInBodyRegex.test(codeNoStrings)) skipped = true;
 
-      if (/^(?:if|switch)\b/.test(line) && line.includes("{")) {
+      const opens = (codeNoStrings.match(/\{/g) ?? []).length;
+      const closes = (codeNoStrings.match(/\}/g) ?? []).length;
+      const inSingleCond = pendingSingleLineCond;
+      pendingSingleLineCond = false;
+
+      if (/^(?:if|else(?:\s+if)?|switch|match)\b/.test(codeNoStrings) && codeNoStrings.includes("{")) {
         ifDepth += 1;
         condBraceStack += opens - closes;
+      } else if (/^(?:if|else(?:\s+if)?|match)\b/.test(codeNoStrings) && !codeNoStrings.includes("{")) {
+        pendingSingleLineCond = true;
       } else if (ifDepth > 0) {
         condBraceStack += opens - closes;
         if (condBraceStack <= 0) { ifDepth = 0; condBraceStack = 0; }
       }
-      if (/^try\b/.test(line) && line.includes("{")) {
+      if (/^try\b/.test(codeNoStrings) && codeNoStrings.includes("{")) {
         tryDepth += 1;
         tryBraceStack += opens - closes;
       } else if (tryDepth > 0) {
@@ -294,39 +577,37 @@ function extractBraceLangTestBlocks(source: string, lang: Exclude<SupportedMulti
         if (tryBraceStack <= 0) { tryDepth = 0; tryBraceStack = 0; }
       }
 
-      const mockMatch = /\b(?:mock|Mock|when|given)\s*\(\s*["']?([A-Za-z0-9_./]+)["']?/.exec(line);
+      const mockMatch = /\b(?:mock|Mock|when|given)\s*\(\s*["']?([A-Za-z0-9_./]+)["']?/.exec(codeWithStrings);
       if (mockMatch && (lang === "java" || lang === "kotlin" || lang === "csharp")) {
         mocks.push({ kind: "spy", target: mockMatch[1], line: lineNum });
       }
 
-      const aMatch = assertionRegex.exec(line);
+      const aMatch = assertionRegex.exec(codeNoStrings);
       if (aMatch) {
-        const matcher = aMatch[1] ?? aMatch[0];
+        const matcher = aMatch[1] ?? aMatch[2] ?? aMatch[0];
         assertions.push({
           line: lineNum,
-          target: line,
+          target: codeWithStrings,
           matcher,
           negated: /(?:Not|False|Ne|!=)/.test(matcher),
           isAsyncChain: false,
           isAwaitedOrReturned: false,
-          inConditional: ifDepth > 0,
+          inConditional: ifDepth > 0 || inSingleCond,
           inTryCatch: tryDepth > 0,
-          rawText: line
+          rawText: codeWithStrings
         });
       }
     }
 
-    if (!trimmed.startsWith("//")) {
-      blocks.push({
-        name: header.name,
-        startLine: i + 1,
-        endLine: endIdx + 1,
-        skipped,
-        focused: false,
-        assertions,
-        mocks
-      });
-    }
+    blocks.push({
+      name: header.name,
+      startLine: i + 1,
+      endLine: endIdx + 1,
+      skipped,
+      focused: false,
+      assertions,
+      mocks
+    });
   }
   return blocks;
 }
@@ -364,7 +645,6 @@ function testHeaderFor(
     const m = /\bfun\s+(?:`([^`]+)`|([A-Za-z_]\w*))\s*\(/.exec(line);
     return m ? { name: m[1] ?? m[2], skipped: /@(?:Disabled|Ignore)\b/.test(attrJoined) } : undefined;
   }
-  // csharp
   if (!/\[\s*(?:Fact|Theory|Test|TestMethod)\b/.test(attrJoined)) return undefined;
   const m = /\b([A-Za-z_]\w*)\s*\([^)]*\)\s*\{?$/.exec(line);
   return m ? { name: m[1], skipped: /\b(?:Skip\s*=|Ignore\b)/.test(attrJoined) } : undefined;
@@ -390,11 +670,16 @@ function skipBodyRegexFor(lang: Exclude<SupportedMultiLang, "python">): RegExp |
   return undefined;
 }
 
-function findMatchingBraceLine(lines: string[], startIdx: number): number {
+function findMatchingBraceLine(
+  lines: string[],
+  startIdx: number,
+  lang: Exclude<SupportedMultiLang, "python"> = "go"
+): number {
   let depth = 0;
   let seenOpen = false;
+  const state = createScanState();
   for (let i = startIdx; i < lines.length; i += 1) {
-    const cleaned = lines[i].replace(/\/\/.*$/, "").replace(/"(?:\\.|[^"\\])*"/g, "");
+    const cleaned = maskLine(lines[i], lang, state, false);
     for (const ch of cleaned) {
       if (ch === "{") { depth += 1; seenOpen = true; }
       else if (ch === "}" && seenOpen) {

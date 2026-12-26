@@ -1,3 +1,6 @@
+import crypto from "node:crypto";
+import path from "node:path";
+
 export interface AstSymbolNode {
   name: string;
   qualifiedName: string;
@@ -50,7 +53,26 @@ export interface LanguageAstAdapter {
   extractTestBlocks(source: string, file: string): AstTestBlock[];
 }
 
-const optionalAdapters: LanguageAstAdapter[] = [];
+export interface AstResolveOptions {
+  wasmDirs?: string[];
+  repoRoot?: string;
+  onWarning?: (message: string) => void;
+}
+
+const manualAdapters: LanguageAstAdapter[] = [];
+const cachedWasmAdapters = new Map<string, LanguageAstAdapter | null>();
+let lastTreeSitterWarning: string | undefined;
+
+function cacheKeyForOptions(options?: AstResolveOptions): string {
+  const envDir = process.env.INTENT_CONTRACT_TREE_SITTER_WASM_DIR ?? "";
+  const repoRoot = options?.repoRoot ? path.resolve(options.repoRoot) : "";
+  const dirs = [...(options?.wasmDirs ?? [])].map((d) => path.resolve(d)).sort();
+  return crypto
+    .createHash("sha256")
+    .update(JSON.stringify({ repoRoot, envDir, dirs }))
+    .digest("hex")
+    .slice(0, 16);
+}
 
 /**
  * Allows optional runtime plugins (such as lazy-loaded tree-sitter WASM adapters)
@@ -58,38 +80,74 @@ const optionalAdapters: LanguageAstAdapter[] = [];
  * If none are registered or loading fails, detectors gracefully fall back to built-in parsers.
  */
 export function registerAstAdapter(adapter: LanguageAstAdapter): void {
-  if (!optionalAdapters.some((existing) => existing.id === adapter.id)) {
-    optionalAdapters.push(adapter);
-  }
+  const idx = manualAdapters.findIndex((existing) => existing.id === adapter.id);
+  if (idx >= 0) manualAdapters[idx] = adapter;
+  else manualAdapters.push(adapter);
 }
 
 export function getRegisteredAstAdapters(): readonly LanguageAstAdapter[] {
-  return optionalAdapters;
+  const all: LanguageAstAdapter[] = [...manualAdapters];
+  for (const cached of cachedWasmAdapters.values()) {
+    if (cached && !all.some((a) => a.id === cached.id)) all.push(cached);
+  }
+  return all;
 }
 
-export async function tryLoadTreeSitterAdapter(options?: {
-  wasmDirs?: string[];
-  repoRoot?: string;
-}): Promise<LanguageAstAdapter | undefined> {
-  // Optional dynamic load hook: never throws in restricted or offline environments.
+export function invalidateAstAdapterCache(keyPrefix?: string): void {
+  if (!keyPrefix) {
+    cachedWasmAdapters.clear();
+    lastTreeSitterWarning = undefined;
+    return;
+  }
+  for (const key of cachedWasmAdapters.keys()) {
+    if (key.startsWith(keyPrefix)) cachedWasmAdapters.delete(key);
+  }
+}
+
+export function getLastTreeSitterWarning(): string | undefined {
+  return lastTreeSitterWarning;
+}
+
+export async function tryLoadTreeSitterAdapter(options?: AstResolveOptions): Promise<LanguageAstAdapter | undefined> {
+  const key = cacheKeyForOptions(options);
+  if (cachedWasmAdapters.has(key)) {
+    const cached = cachedWasmAdapters.get(key);
+    if (!cached && lastTreeSitterWarning && options?.onWarning) {
+      options.onWarning(lastTreeSitterWarning);
+    }
+    return cached ?? undefined;
+  }
+
   try {
     const { loadTreeSitterWasmAdapter } = await import("./treeSitterAdapter");
-    const adapter = await loadTreeSitterWasmAdapter(options);
+    const adapter = await loadTreeSitterWasmAdapter({
+      wasmDirs: options?.wasmDirs,
+      repoRoot: options?.repoRoot,
+      onWarning: (warning) => {
+        lastTreeSitterWarning = warning;
+        options?.onWarning?.(warning);
+      }
+    });
+    cachedWasmAdapters.set(key, adapter ?? null);
     if (adapter) {
-      registerAstAdapter(adapter);
+      lastTreeSitterWarning = undefined;
       return adapter;
     }
-    return optionalAdapters.find((a) => a.id.startsWith("tree-sitter"));
-  } catch {
+    return manualAdapters.find((a) => a.id.startsWith("tree-sitter"));
+  } catch (err) {
+    const msg = `Tree-sitter WASM loader failed; falling back to built-in structural parser: ${err instanceof Error ? err.message : String(err)}`;
+    lastTreeSitterWarning = msg;
+    options?.onWarning?.(msg);
+    cachedWasmAdapters.set(key, null);
     return undefined;
   }
 }
 
 export async function resolveAstAdapterForFile(
   file: string,
-  options?: { wasmDirs?: string[]; repoRoot?: string }
+  options?: AstResolveOptions
 ): Promise<LanguageAstAdapter | undefined> {
-  const registered = optionalAdapters.find((adapter) => adapter.supports(file));
+  const registered = manualAdapters.find((adapter) => adapter.supports(file));
   if (registered) return registered;
   if (/\.(?:[mc]?[jt]sx?)$/i.test(file)) {
     const { loadTsAstAdapter } = await import("./tsAdapter");

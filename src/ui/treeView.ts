@@ -36,7 +36,7 @@ export function personaForFinding(finding: Finding): "Architect" | "QA / Tester"
   if (finding.detector === "architecture_drift" || finding.detector === "api_contract" || finding.detector === "migrations") {
     return "Architect";
   }
-  if (finding.detector === "test_weakening" || finding.detector === "tautological_tests") {
+  if (finding.detector === "test_weakening" || finding.detector === "tautological_tests" || finding.detector === "test_impact") {
     return "QA / Tester";
   }
   return "Developer";

@@ -74,6 +74,7 @@ export class ExtensionController implements vscode.Disposable {
   private checkTimer: ReturnType<typeof setTimeout> | undefined;
   private architecturePreviewText = "";
   private hasWarnedIgnoredOverrides = false;
+  public onStateUpdated?: () => void;
 
   constructor(readonly context: vscode.ExtensionContext) {
     this.output = vscode.window.createOutputChannel("Intent Contract");
@@ -431,6 +432,7 @@ export class ExtensionController implements vscode.Disposable {
       if (MissionControlDashboardPanel.currentPanel) void MissionControlDashboardPanel.currentPanel.refresh();
       if (ArchitectureInspectorPanel.currentPanel) void ArchitectureInspectorPanel.currentPanel.refresh();
       this.codeLensProvider.refresh();
+      this.onStateUpdated?.();
 
       this.output.appendLine(
         `[${new Date().toISOString()}] Checked ${diff.changes.length} changed file(s); ${active.length} active finding(s) ` +
@@ -515,6 +517,7 @@ export class ExtensionController implements vscode.Disposable {
       if (MissionControlDashboardPanel.currentPanel) void MissionControlDashboardPanel.currentPanel.refresh();
       if (ArchitectureInspectorPanel.currentPanel) void ArchitectureInspectorPanel.currentPanel.refresh();
       this.codeLensProvider.refresh();
+      this.onStateUpdated?.();
     }
   }
 

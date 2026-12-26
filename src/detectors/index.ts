@@ -62,6 +62,20 @@ export function applyContractPolicyAdjustments(findings: Finding[], contract: Co
   return result;
 }
 
+function dedupeEmptyVsAssertionFree(findings: Finding[]): Finding[] {
+  const emptyBlockKeys = new Set(
+    findings
+      .filter((f) => f.rule === "empty_test_block")
+      .map((f) => `${f.file.replace(/\\/g, "/")}\0${f.line ?? 0}`)
+  );
+  if (emptyBlockKeys.size === 0) return findings;
+  return findings.filter((f) => {
+    if (f.rule !== "assertion_free_test") return true;
+    const key = `${f.file.replace(/\\/g, "/")}\0${f.line ?? 0}`;
+    return !emptyBlockKeys.has(key);
+  });
+}
+
 export function detectFindings(diff: ParsedDiff, contract: Contract): Finding[] {
   const effectiveChanges = diff.changes.filter((change) =>
     !isPureAgentSyncChange(change.newFile ?? change.file, change.status, change.beforeContent, change.afterContent, contract)
@@ -78,7 +92,7 @@ export function detectFindings(diff: ParsedDiff, contract: Contract): Finding[] 
     ] : []),
     ...(contract.require_tests_for_changes ? analyzeTestImpact(effectiveChanges, true).findings : [])
   ];
-  return applyContractPolicyAdjustments(rawFindings, contract)
+  return dedupeEmptyVsAssertionFree(applyContractPolicyAdjustments(rawFindings, contract))
     .sort((a, b) => a.file.localeCompare(b.file) || a.detector.localeCompare(b.detector) || a.id.localeCompare(b.id));
 }
 
@@ -101,16 +115,24 @@ export async function detectFindingsForWorkspaceDetailed(
     detectDeniedLicenses(resolutionRoot, effectiveChanges, contract),
     contract.forbid.includes("test_weakening") ? detectTestIntegrityV2(effectiveChanges) : Promise.resolve([])
   ]);
+  // Re-run test impact with the resolved import graph so reverse-import tests clear stem-only warnings.
+  const baseFindings = detectFindings(diff, contract).filter((f) => f.detector !== "test_impact");
+  const impactFindings = contract.require_tests_for_changes
+    ? analyzeTestImpact(effectiveChanges, true, { fileEdges: architectureAnalysis.fileEdges }).findings
+    : [];
   const findings = [
-    ...detectFindings(diff, contract),
+    ...baseFindings,
+    ...applyContractPolicyAdjustments(impactFindings, contract),
     ...applyContractPolicyAdjustments(apiFindings, contract),
     ...applyContractPolicyAdjustments(licenseFindings, contract),
     ...applyContractPolicyAdjustments(testV2Findings, contract),
     ...applyContractPolicyAdjustments(architectureAnalysis.findings, contract)
   ];
-  const deduped = [...new Map(
-    findings.map((finding) => [`${finding.id}\0${finding.detector}\0${finding.rule ?? ""}\0${finding.line ?? 0}`, finding])
-  ).values()]
+  const deduped = dedupeEmptyVsAssertionFree([
+    ...new Map(
+      findings.map((finding) => [`${finding.id}\0${finding.detector}\0${finding.rule ?? ""}\0${finding.line ?? 0}`, finding])
+    ).values()
+  ])
     .sort((a, b) => a.file.localeCompare(b.file) || a.detector.localeCompare(b.detector) || a.id.localeCompare(b.id));
   return { findings: deduped, architectureAnalysis };
 }

@@ -187,7 +187,9 @@ async function callTool(defaultRoot: string, params: Record<string, unknown>): P
   }
   if (name === "get_qa_impact") {
     const check = await engine.check(root);
-    const impact = analyzeTestImpact(check.diff.changes, Boolean(check.contract.require_tests_for_changes));
+    const impact = analyzeTestImpact(check.diff.changes, Boolean(check.contract.require_tests_for_changes), {
+      fileEdges: check.architectureAnalysis.fileEdges
+    });
     return toolResult({ ...impact });
   }
   if (name === "checkpoint") {

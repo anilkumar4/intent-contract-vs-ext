@@ -1,0 +1,29 @@
+# Example workflow demonstrating PR & merge-queue attestation using a v2 Ed25519
+# signed Intent Contract receipt. Copy to your repository and configure secret
+# INTENT_CONTRACT_PUBLIC_KEY (PEM-encoded Ed25519 public key).
+name: Intent Contract Attestation Example
+
+on:
+  pull_request:
+  merge_group:
+
+jobs:
+  attest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Verify signed receipt & bind to commit SHA
+        env:
+          PUBLIC_KEY: ${{ secrets.INTENT_CONTRACT_PUBLIC_KEY }}
+        run: |
+          printf '%s' "$PUBLIC_KEY" > /tmp/intent-pub.pem
+          node scripts/attest-receipt.mjs \
+            --receipt .intent/reports/compliance-report.md.receipt.json \
+            --public-key /tmp/intent-pub.pem \
+            --expected-sha "${{ github.event.pull_request.head.sha || github.sha }}" \
+            --provider github \
+            --out /tmp/intent-check-run.json
+          rm -f /tmp/intent-pub.pem

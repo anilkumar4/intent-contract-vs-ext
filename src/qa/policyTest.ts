@@ -1,16 +1,20 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { parse as parseYaml } from "yaml";
-import { detectFindings } from "../detectors";
+import { applyContractPolicyAdjustments, detectFindings } from "../detectors";
+import { detectApiBreakingChanges } from "../detectors/apiContract";
+import { analyzeArchitectureDrift } from "../detectors/architectureDrift";
+import { detectDeniedLicenses } from "../detectors/dependencies";
 import { detectTestIntegrityV2 } from "../detectors/testIntegrityV2";
 import { parseContract } from "../contract/loader";
-import type { ChangeStatus, FileChange } from "../detectors/types";
+import type { ChangeStatus, FileChange, Finding, Severity } from "../detectors/types";
 
 export interface PolicyTestFixture {
   name: string;
   contract?: string;
   expect: "pass" | "fail";
   expect_rule?: string;
+  expect_severity?: Severity;
   changes: Array<{
     status?: ChangeStatus;
     file: string;
@@ -38,8 +42,26 @@ export interface PolicyTestSuiteResult {
   cases: PolicyTestCaseResult[];
 }
 
+function assertContainedInRepo(root: string, candidate: string, label: string): string {
+  const resolvedRoot = path.resolve(root);
+  const resolved = path.resolve(resolvedRoot, candidate);
+  const rel = path.relative(resolvedRoot, resolved);
+  if (rel.startsWith("..") || path.isAbsolute(rel)) {
+    throw new Error(`Policy test ${label} escapes repository root: ${candidate}`);
+  }
+  return resolved;
+}
+
+function dedupeFindings(findings: Finding[]): Finding[] {
+  return [
+    ...new Map(
+      findings.map((f) => [`${f.id}\0${f.detector}\0${f.rule ?? ""}\0${f.line ?? 0}`, f])
+    ).values()
+  ];
+}
+
 export async function runPolicyTestFile(root: string, fixtureFile = ".intent/policy.test.yaml"): Promise<PolicyTestSuiteResult> {
-  const resolved = path.resolve(root, fixtureFile);
+  const resolved = assertContainedInRepo(root, fixtureFile, "fixture file");
   const raw = await fs.readFile(resolved, "utf8");
   const parsed = parseYaml(raw) as { policy?: string; tests?: PolicyTestFixture[] };
   if (!parsed || !Array.isArray(parsed.tests)) {
@@ -47,20 +69,26 @@ export async function runPolicyTestFile(root: string, fixtureFile = ".intent/pol
   }
 
   let defaultContractYaml: string | undefined;
+  let defaultPolicyPath = "policy.yaml";
   if (parsed.policy) {
-    defaultContractYaml = await fs.readFile(path.resolve(root, parsed.policy), "utf8");
+    const policyResolved = assertContainedInRepo(root, parsed.policy, "policy path");
+    defaultContractYaml = await fs.readFile(policyResolved, "utf8");
+    defaultPolicyPath = parsed.policy;
   }
 
   const cases: PolicyTestCaseResult[] = [];
   for (const fixture of parsed.tests) {
-    const contractPath = fixture.contract ? path.resolve(root, fixture.contract) : undefined;
+    const contractPath = fixture.contract
+      ? assertContainedInRepo(root, fixture.contract, `contract for "${fixture.name}"`)
+      : undefined;
     const contractYaml = contractPath
       ? await fs.readFile(contractPath, "utf8")
       : defaultContractYaml;
     if (!contractYaml) {
       throw new Error(`Policy test "${fixture.name}" requires "policy" at top level or "contract" on the test case.`);
     }
-    const contract = parseContract(contractYaml, fixture.contract ?? parsed.policy ?? "policy.yaml");
+    const contractFileLabel = fixture.contract ?? defaultPolicyPath;
+    const contract = parseContract(contractYaml, contractFileLabel);
 
     const fileChanges: FileChange[] = fixture.changes.map((item) => ({
       status: item.status ?? "M",
@@ -72,10 +100,23 @@ export async function runPolicyTestFile(root: string, fixtureFile = ".intent/pol
       deletions: (item.deletions ?? []).map((text, idx) => ({ kind: "delete" as const, text, oldLine: idx + 1 }))
     }));
 
-    const findings = [
+    const [apiFindings, licenseFindings, testV2Findings, archAnalysis] = await Promise.all([
+      detectApiBreakingChanges(fileChanges, contract),
+      detectDeniedLicenses(root, fileChanges, contract),
+      contract.forbid.includes("test_weakening") ? detectTestIntegrityV2(fileChanges) : Promise.resolve([]),
+      contract.architecture && contract.forbid.includes("architecture_drift")
+        ? analyzeArchitectureDrift(root, "HEAD", { changes: fileChanges }, contract, contractFileLabel, root).catch(() => undefined)
+        : Promise.resolve(undefined)
+    ]);
+
+    const findings = dedupeFindings([
       ...detectFindings({ changes: fileChanges }, contract),
-      ...(contract.forbid.includes("test_weakening") ? await detectTestIntegrityV2(fileChanges) : [])
-    ];
+      ...applyContractPolicyAdjustments(apiFindings, contract),
+      ...applyContractPolicyAdjustments(licenseFindings, contract),
+      ...applyContractPolicyAdjustments(testV2Findings, contract),
+      ...(archAnalysis ? applyContractPolicyAdjustments(archAnalysis.findings, contract) : [])
+    ]);
+
     const hasError = findings.some((f) => f.severity === "error");
     const actual: "pass" | "fail" = hasError ? "fail" : "pass";
 
@@ -86,12 +127,23 @@ export async function runPolicyTestFile(root: string, fixtureFile = ".intent/pol
     if (!ok) {
       reason = `Expected ${fixture.expect} but got ${actual} (${findings.length} finding(s)).`;
     } else if (fixture.expect_rule) {
-      const ruleHit = findings.find((f) => f.rule === fixture.expect_rule || f.detector === fixture.expect_rule);
+      const ruleHit = findings.find((f) =>
+        (f.rule === fixture.expect_rule || f.detector === fixture.expect_rule) &&
+        (!fixture.expect_severity || f.severity === fixture.expect_severity)
+      );
       if (ruleHit) {
         matchedRule = ruleHit.rule ?? ruleHit.detector;
       } else {
         ok = false;
-        reason = `Expected rule "${fixture.expect_rule}" was not triggered.`;
+        reason = fixture.expect_severity
+          ? `Expected rule "${fixture.expect_rule}" with severity "${fixture.expect_severity}" was not triggered.`
+          : `Expected rule "${fixture.expect_rule}" was not triggered.`;
+      }
+    } else if (fixture.expect_severity) {
+      const sevHit = findings.find((f) => f.severity === fixture.expect_severity);
+      if (!sevHit) {
+        ok = false;
+        reason = `Expected at least one finding with severity "${fixture.expect_severity}".`;
       }
     }
 

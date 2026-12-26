@@ -25,6 +25,9 @@ import { readSession } from "../state/session";
 import { generateComplianceReport } from "../state/report";
 import { verifySignedReceiptFile, writeSignedReceipt } from "../state/signedReceipt";
 import { appendHistoryEntry, readHistoryEntries, summarizeHistory } from "../state/history";
+import { formatHistoryExport, writeHistoryExport, type HistoryExportFormat } from "../state/historyExport";
+import { evaluateQuarantineLedger, loadQuarantineLedger } from "../qa/quarantine";
+import { evaluateMutationScoreOnChanges, parseMutationReportFile } from "../qa/mutationScore";
 import { policyTreeHash as sessionPolicyTreeHash } from "../runtime/contracts";
 import { installPreCommitHook, installPrePushHook } from "../config/agentConfig";
 import { formatFindingsAsSarif } from "./sarif";
@@ -197,7 +200,25 @@ export async function runCli(argv: string[], workingDirectory = process.cwd()): 
       return result.passed ? 0 : 1;
     }
     if (command === "history") {
-      const entries = await readHistoryEntries(root, 50);
+      const limitIdx = filtered.indexOf("--limit");
+      const limit = limitIdx >= 0 ? Number(requireValue(filtered, limitIdx + 1, "--limit")) : 50;
+      const entries = await readHistoryEntries(root, Number.isFinite(limit) ? limit : 50);
+      const exportIdx = filtered.indexOf("--export");
+      if (exportIdx >= 0) {
+        const exportFmt = requireValue(filtered, exportIdx + 1, "--export") as HistoryExportFormat;
+        if (exportFmt !== "json" && exportFmt !== "csv" && exportFmt !== "sql") {
+          throw new Error("--export must be json, csv, or sql.");
+        }
+        const outIdx = filtered.indexOf("--output");
+        if (outIdx >= 0) {
+          const outPath = path.resolve(workspace, requireValue(filtered, outIdx + 1, "--output"));
+          await writeHistoryExport(entries, exportFmt, outPath);
+          process.stdout.write(`Exported ${entries.length} history entry(ies) as ${exportFmt} to ${outPath}.\n`);
+        } else {
+          process.stdout.write(formatHistoryExport(entries, exportFmt));
+        }
+        return 0;
+      }
       const summary = summarizeHistory(entries);
       if (filtered.includes("--format") && filtered[filtered.indexOf("--format") + 1] === "json") {
         process.stdout.write(JSON.stringify({ summary, entries }, null, 2) + "\n");
@@ -208,6 +229,45 @@ export async function runCli(argv: string[], workingDirectory = process.cwd()): 
         );
       }
       return 0;
+    }
+    if (command === "quarantine") {
+      const fileIdx = filtered.indexOf("--file");
+      const ledgerFile = fileIdx >= 0 ? requireValue(filtered, fileIdx + 1, "--file") : ".intent/quarantine.yaml";
+      const entries = await loadQuarantineLedger(root, ledgerFile);
+      const evaluated = evaluateQuarantineLedger(entries);
+      const formatIdx = filtered.indexOf("--format");
+      const format = formatIdx >= 0 ? requireValue(filtered, formatIdx + 1, "--format") : "text";
+      if (format === "json") {
+        process.stdout.write(JSON.stringify(evaluated, null, 2) + "\n");
+      } else {
+        process.stdout.write(
+          `Quarantine Ledger: ${evaluated.active.length} active, ${evaluated.expired.length} expired, ${evaluated.invalid.length} invalid.\n`
+        );
+        for (const f of evaluated.findings) process.stdout.write(`- [${f.severity}] ${f.message}\n`);
+      }
+      return evaluated.expired.length === 0 && evaluated.invalid.length === 0 ? 0 : 1;
+    }
+    if (command === "mutation") {
+      const reportIdx = filtered.indexOf("--report");
+      if (reportIdx < 0) throw new Error("Usage: intent-contract mutation --report <path> [--min-kill-rate <pct>] [--format text|json]");
+      const reportFile = path.resolve(workspace, requireValue(filtered, reportIdx + 1, "--report"));
+      const minIdx = filtered.indexOf("--min-kill-rate");
+      const minKillRate = minIdx >= 0 ? Number(requireValue(filtered, minIdx + 1, "--min-kill-rate")) : 80;
+      const report = await parseMutationReportFile(reportFile);
+      const active = await readSession(root).catch(() => undefined);
+      const changes = active ? (await engine.check(root)).diff.changes : [];
+      const evalResult = evaluateMutationScoreOnChanges(report, changes, Number.isFinite(minKillRate) ? minKillRate : 80);
+      const formatIdx = filtered.indexOf("--format");
+      const format = formatIdx >= 0 ? requireValue(filtered, formatIdx + 1, "--format") : "text";
+      if (format === "json") {
+        process.stdout.write(JSON.stringify(evalResult, null, 2) + "\n");
+      } else {
+        const modStr = evalResult.modifiedKillRatePct !== undefined ? `, modifiedKillRate=${evalResult.modifiedKillRatePct}%` : "";
+        process.stdout.write(
+          `Mutation Score (${report.tool}): ${evalResult.passed ? "PASSED" : "FAILED"} — overallKillRate=${evalResult.overallKillRatePct}%${modStr}, weakMutants=${evalResult.weakMutants.length}\n`
+        );
+      }
+      return evalResult.passed ? 0 : 1;
     }
     if (command === "report") {
       const options = parseReportOptions(filtered.slice(1));
@@ -730,7 +790,9 @@ function writeUsage(): void {
     "  intent-contract arch init [--format mermaid|drawio] [--depth <n>] [--output <path>]\n" +
     "  intent-contract report [--output <path>] [--badge <path>] [--pr-comment <path>] [--sign-key <ed25519.pem>]\n" +
     "  intent-contract report --verify <receipt.json> [--public-key <pub.pem>]\n" +
-    "  intent-contract history [--format text|json]\n" +
+    "  intent-contract history [--limit <n>] [--format text|json] [--export json|csv|sql [--output <path>]]\n" +
+    "  intent-contract quarantine [--file <path>] [--format text|json]\n" +
+    "  intent-contract mutation --report <path> [--min-kill-rate <pct>] [--format text|json]\n" +
     "  intent-contract verify-tests --baseline <report> --current <report> [--min-coverage <pct>] [--format text|json]\n" +
     "  intent-contract test-policy [<fixture>] [--format text|json]\n" +
     "  intent-contract check-path <file> [--format json]\n" +

@@ -205,7 +205,7 @@ it("checks async and traps", async () => {
     const jsonCurr = parseTestReportContent(JSON.stringify({ numTotalTests: 4, numPassedTests: 4, numPendingTests: 0, numFailedTests: 0 }));
     expect(compareTestReports(jsonBase, jsonCurr).passed).toBe(false);
 
-    const trace = checkRequirementTraceability(["REQ-1", "REQ-2"], [{ file: "a.test.ts", content: `it("REQ-1 works", () => {})` }]);
+    const trace = checkRequirementTraceability(["REQ-1", "REQ-2"], [{ file: "a.test.ts", content: `it("REQ-1 works", () => { expect(calc(2)).toBe(4); })` }]);
     expect(trace.matched).toEqual(["REQ-1"]);
     expect(trace.missing).toEqual(["REQ-2"]);
 

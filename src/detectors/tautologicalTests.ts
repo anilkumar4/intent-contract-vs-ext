@@ -142,8 +142,11 @@ function findTopLevelArrow(tokens: Token[], start: number, end: number): number 
 function containsAssertion(tokens: Token[]): boolean {
   for (let index = 0; index < tokens.length; index += 1) {
     if (tokens[index].kind !== "identifier") continue;
-    if (["expect", "assert", "assertThat"].includes(tokens[index].value) && tokens[index + 1]?.value === "(") return true;
-    if (tokens[index].value === "assert" && tokens[index + 1]?.value === "." && tokens[index + 2]?.kind === "identifier" && tokens[index + 3]?.value === "(") return true;
+    const val = tokens[index].value;
+    if (["expect", "assert", "assertThat"].includes(val) && tokens[index + 1]?.value === "(") return true;
+    if (val === "expect" && tokens[index + 1]?.value === "." && ["soft", "poll"].includes(tokens[index + 2]?.value ?? "") && tokens[index + 3]?.value === "(") return true;
+    if (val === "assert" && tokens[index + 1]?.value === "." && tokens[index + 2]?.kind === "identifier" && tokens[index + 3]?.value === "(") return true;
+    if ((val === "should" || val === "and") && tokens[index - 1]?.value === "." && tokens[index + 1]?.value === "(") return true;
   }
   return false;
 }
@@ -208,10 +211,41 @@ function tokenize(lines: DiffHunkLine[]): Token[] {
   for (let index = 0; index < source.length;) {
     const char = source[index];
     if (/\s/.test(char)) { index += 1; continue; }
+    if (source.startsWith("/*", index)) {
+      const close = source.indexOf("*/", index + 2);
+      index = close < 0 ? source.length : close + 2;
+      continue;
+    }
     if (source.startsWith("//", index)) {
       const end = source.indexOf("\n", index);
       index = end < 0 ? source.length : end + 1;
       continue;
+    }
+    if (char === "/") {
+      const prev = tokens[tokens.length - 1];
+      const canStartRegex = !prev || prev.kind === "punctuation" && !([")", "]", "}"].includes(prev.value)) ||
+        (prev.kind === "identifier" && ["return", "typeof", "void", "throw", "case"].includes(prev.value));
+      if (canStartRegex) {
+        let end = index + 1;
+        let inClass = false;
+        while (end < source.length && source[end] !== "\n") {
+          const ch = source[end];
+          if (ch === "\\") { end += 2; continue; }
+          if (ch === "[") inClass = true;
+          else if (ch === "]") inClass = false;
+          else if (ch === "/" && !inClass) {
+            end += 1;
+            while (end < source.length && /[a-z]/i.test(source[end])) end += 1;
+            break;
+          }
+          end += 1;
+        }
+        if (source[end - 1] === "/" || (end < source.length && /[a-z]/i.test(source[end - 1]))) {
+          tokens.push({ value: source.slice(index, end), kind: "string", line: metadata[index]?.line ?? 1, change: metadata[index]?.change ?? "context" });
+          index = end;
+          continue;
+        }
+      }
     }
     const line = metadata[index]?.line ?? 1;
     const change = metadata[index]?.change ?? "context";

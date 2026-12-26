@@ -48,7 +48,7 @@ export function computeQaIntegritySummary(changes: FileChange[], findings: Findi
 
   for (const finding of findings) {
     const file = finding.file.replace(/\\/g, "/");
-    if (finding.detector !== "test_weakening" && finding.detector !== "tautological_tests") continue;
+    if (finding.detector !== "test_weakening" && finding.detector !== "tautological_tests" && finding.detector !== "test_impact") continue;
     const row = ensure(file);
     if (finding.rule === "matcher_downgrade" || finding.rule === "assertion_negation_flip" || finding.rule === "assertion_dilution") {
       row.matchersChanged += 1;

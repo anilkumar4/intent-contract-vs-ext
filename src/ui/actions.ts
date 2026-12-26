@@ -238,7 +238,8 @@ export function getContextualWaiverTemplates(finding: Finding): WaiverSuggestion
       ];
     }
     case "test_weakening":
-    case "tautological_tests": {
+    case "tautological_tests":
+    case "test_impact": {
       return [
         {
           label: "Intentional test suite refactoring",

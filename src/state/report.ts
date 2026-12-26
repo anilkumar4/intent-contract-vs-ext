@@ -88,7 +88,7 @@ export async function generateComplianceReport(ctx: ReportContext, options?: Rep
 
   const scopeViolations = activeFindings.filter((f) => f.detector === "scope");
   const symbolViolations = activeFindings.filter((f) => f.detector === "symbol_scope");
-  const testViolations = activeFindings.filter((f) => f.detector === "test_weakening" || f.detector === "tautological_tests");
+  const testViolations = activeFindings.filter((f) => f.detector === "test_weakening" || f.detector === "tautological_tests" || f.detector === "test_impact");
   const depViolations = activeFindings.filter((f) => f.detector === "dependencies");
   const highRiskViolations = activeFindings.filter((f) => f.detector === "high_risk_files");
   const archViolations = activeFindings.filter((f) => f.detector === "architecture_drift");

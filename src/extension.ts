@@ -1,11 +1,13 @@
 import * as vscode from "vscode";
 import packageManifest from "../package.json";
+import { invalidateAstAdapterCache } from "./ast/adapter";
 import { BaselineContentProvider } from "./ui/baselineContentProvider";
 import { registerChatAndLmIntegration } from "./ui/chatIntegration";
 import { ContractCustomEditorProvider } from "./ui/contractCustomEditor";
 import { createScopedWorkspaceWatcher } from "./ui/fileWatcher";
 import { IntentContractHoverProvider } from "./ui/hoverProvider";
 import { IntentContractCodeActionProvider } from "./ui/quickFix";
+import { IntentTestingController } from "./ui/testingController";
 import { VisualContractBuilderPanel } from "./ui/visualBuilder";
 import { registerContractYamlIntelligence } from "./ui/yamlIntelligence";
 import { registerExtensionCommands } from "./extension/commands";
@@ -98,6 +100,18 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   }
   registerExtensionCommands(context, controller);
 
+  const testingController = new IntentTestingController({
+    getRoot: () => controller.getRoot(),
+    getContract: () => controller.getContract(),
+    getChanges: () => controller.getChanges(),
+    getArchitectureAnalysis: () => controller.getLatestArchitectureAnalysis()
+  });
+  context.subscriptions.push(testingController);
+  controller.onStateUpdated = () => {
+    void testingController.refresh();
+  };
+  void testingController.refresh();
+
   let scopedWatcher = createScopedWorkspaceWatcher({
     isIgnored: (uri) => controller.isIgnored(uri),
     onEvent: () => controller.scheduleCheck()
@@ -106,6 +120,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     { dispose: () => scopedWatcher.dispose() },
     vscode.workspace.onDidChangeConfiguration((event) => {
       if (event.affectsConfiguration("intentContract.treeSitterWasmDir")) {
+        invalidateAstAdapterCache();
         if (!vscode.workspace.isTrusted) {
           delete process.env.INTENT_CONTRACT_TREE_SITTER_WASM_DIR;
           return;

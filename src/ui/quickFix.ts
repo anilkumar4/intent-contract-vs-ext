@@ -109,6 +109,28 @@ export class IntentContractCodeActionProvider implements vscode.CodeActionProvid
         actions.push(archAction);
       }
 
+      if (
+        matched?.rule === "snapshot_modified" ||
+        matched?.rule === "snapshot_deleted" ||
+        matched?.rule === "inline_snapshot_changed"
+      ) {
+        const reviewSnapAction = new vscode.CodeAction(
+          `Intent Contract: Review snapshot diff vs baseline`,
+          vscode.CodeActionKind.QuickFix
+        );
+        reviewSnapAction.command = { command: "intentContract.openDiff", title: "Review Snapshot Diff", arguments: [matched] };
+        reviewSnapAction.isPreferred = true;
+        reviewSnapAction.diagnostics = [diag];
+
+        const approveSnapAction = new vscode.CodeAction(
+          `Intent Contract: Approve snapshot update (waive finding)`,
+          vscode.CodeActionKind.QuickFix
+        );
+        approveSnapAction.command = { command: "intentContract.waiveFinding", title: "Approve Snapshot", arguments: [matched] };
+        approveSnapAction.diagnostics = [diag];
+        actions.push(reviewSnapAction, approveSnapAction);
+      }
+
       if (matched) {
         const diffAction = new vscode.CodeAction(
           `Intent Contract: Open baseline diff for "${relative}"`,

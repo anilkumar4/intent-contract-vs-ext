@@ -5,6 +5,7 @@ export type DetectorId =
   | "high_risk_files"
   | "test_weakening"
   | "tautological_tests"
+  | "test_impact"
   | "architecture_drift"
   | "api_contract"
   | "migrations";

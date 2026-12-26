@@ -166,7 +166,7 @@ export class PulseTreeProvider extends SimpleTreeProvider {
     const cycleCount = snap.architectureAnalysis?.cycles?.length ?? 0;
     const frozenCount = snap.architectureAnalysis?.frozenViolations?.length ?? 0;
     const resolvedCount = snap.architectureAnalysis?.resolvedDebt?.length ?? 0;
-    const qaCount = activeFindings.filter((f) => f.detector === "test_weakening" || f.detector === "tautological_tests").length;
+    const qaCount = activeFindings.filter((f) => f.detector === "test_weakening" || f.detector === "tautological_tests" || f.detector === "test_impact").length;
     const apiCount = activeFindings.filter((f) => f.detector === "api_contract").length;
     const migCount = activeFindings.filter((f) => f.detector === "migrations").length;
 
