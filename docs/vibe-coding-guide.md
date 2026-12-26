@@ -144,7 +144,7 @@ The agent writes code, creates files, and runs tests.
 
 ### Step 5: Real-Time Non-Blocking Triage & Observability
 
-Intent Contract runs non-blocking verification asynchronously on debounced file-system events and editor saves (default `300 ms` debounce; `DIRC` v2/v3 `fast` mode stays `~2.0 s` even on `1k`–`10k`-file synthetic repos):
+Intent Contract runs non-blocking verification asynchronously on debounced file-system events and editor saves (default `300 ms` debounce; `DIRC` v2/v3 `fast` mode with v4 fallback completes in **`984 ms`** on `10,000`-file synthetic repos):
 
 1. **Mission Control Dashboard**:
    Open `Intent Contract: Open Mission Control Dashboard` for live radar scorecards across Scope Adherence, Test Fidelity, Dependencies, and Architecture Drift, with 1-click corrective prompt generation, out-of-scope reverts, and compliance report exporting.

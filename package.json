@@ -1,8 +1,8 @@
 {
   "name": "intent-contract",
-  "displayName": "Intent Contract",
-  "description": "Detects changes that violate a local AI task contract.",
-  "version": "2.0.0",
+  "displayName": "%displayName%",
+  "description": "%description%",
+  "version": "2.0.1",
   "l10n": "./l10n",
   "publisher": "anilkumar4",
   "repository": {
@@ -227,25 +227,25 @@
       "intent-contract-sidebar": [
         {
           "id": "intentContractSession",
-          "name": "Active Session & Scope",
+          "name": "%view.session%",
           "icon": "media/activitybar.svg",
           "when": "workspaceFolderCount > 0"
         },
         {
           "id": "intentContractFindings",
-          "name": "Intent Contract Findings",
+          "name": "%view.findings%",
           "icon": "media/activitybar.svg",
           "when": "workspaceFolderCount > 0"
         },
         {
           "id": "intentContractWaivers",
-          "name": "Waivers & Debt",
+          "name": "%view.waivers%",
           "icon": "media/activitybar.svg",
           "when": "workspaceFolderCount > 0"
         },
         {
           "id": "intentContractPulse",
-          "name": "Architecture & QA Pulse",
+          "name": "%view.pulse%",
           "icon": "media/activitybar.svg",
           "when": "workspaceFolderCount > 0"
         }
@@ -407,7 +407,7 @@
     ],
     "keybindings": [
       {
-        "command": "intentContract.check",
+        "command": "intentContract.recheck",
         "key": "ctrl+alt+i c",
         "mac": "cmd+alt+i c"
       },

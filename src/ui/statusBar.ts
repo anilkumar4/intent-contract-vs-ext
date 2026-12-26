@@ -1,6 +1,8 @@
 import * as vscode from "vscode";
 import type { Finding } from "../detectors/types";
 
+const tr = (text: string): string => (typeof vscode.l10n?.t === "function" ? vscode.l10n.t(text) : text);
+
 export class ContractStatusBar {
   private readonly item: vscode.StatusBarItem;
 
@@ -24,7 +26,7 @@ export class ContractStatusBar {
 
   update(contractName: string | undefined, findings: Finding[], repoCount = 1): void {
     if (!contractName) {
-      this.item.text = "$(shield) Intent: Off";
+      this.item.text = `$(shield) ${tr("Intent: Off")}`;
       this.item.backgroundColor = undefined;
       this.item.tooltip = "Start a local Intent Contract to detect changes against a baseline.";
       return;

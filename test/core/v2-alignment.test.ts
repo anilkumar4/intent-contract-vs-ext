@@ -99,6 +99,7 @@ import { renderInspectorShellHtml } from "../../src/ui/architectureInspector/htm
 import { buildCspMeta } from "../../src/ui/webviewSecurity";
 import { IntentTestingController } from "../../src/ui/testingController";
 import { buildStrictExternalCsp } from "../../src/ui/webview/shared";
+import { DASHBOARD_CLIENT_SCRIPT } from "../../src/ui/dashboard/clientScript";
 
 const tempDirs: string[] = [];
 
@@ -215,5 +216,31 @@ describe("v2.0.0 alignment gates", () => {
     expect(cov.statementCoverage).toEqual({ covered: 1, total: 2 });
     expect(cov.branchCoverage).toEqual({ covered: 1, total: 2 });
     controller.dispose();
+  });
+
+  it("keeps package.json keybindings, NLS tokens, and dashboard state persistence aligned", async () => {
+    const repoRoot = path.resolve(__dirname, "../..");
+    const pkgRaw = await fs.readFile(path.join(repoRoot, "package.json"), "utf8");
+    const pkg = JSON.parse(pkgRaw) as {
+      contributes: {
+        keybindings?: Array<{ command: string }>;
+      };
+    };
+    const cmdsSrc = await fs.readFile(path.join(repoRoot, "src/extension/commands.ts"), "utf8");
+    const registered = new Set([...cmdsSrc.matchAll(/registerCommand\("([^"]+)"/g)].map((m) => m[1]));
+    for (const kb of pkg.contributes.keybindings ?? []) {
+      expect(registered.has(kb.command)).toBe(true);
+    }
+
+    const nls = JSON.parse(await fs.readFile(path.join(repoRoot, "package.nls.json"), "utf8")) as Record<string, string>;
+    const nlsTokens = [...pkgRaw.matchAll(/%([^%]+)%/g)].map((m) => m[1]);
+    expect(nlsTokens.length).toBeGreaterThan(0);
+    for (const token of nlsTokens) {
+      expect(token in nls).toBe(true);
+    }
+
+    expect(DASHBOARD_CLIENT_SCRIPT).toContain("vscode.getState");
+    const setStateIdx = DASHBOARD_CLIENT_SCRIPT.indexOf("vscode.setState");
+    expect(setStateIdx).toBeGreaterThan(DASHBOARD_CLIENT_SCRIPT.indexOf("container.replaceChildren(table)"));
   });
 });

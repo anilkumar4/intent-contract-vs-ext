@@ -58,6 +58,8 @@ class SimpleTreeProvider implements vscode.TreeDataProvider<SimpleNode> {
   }
 }
 
+const tr = (text: string): string => (typeof vscode.l10n?.t === "function" ? vscode.l10n.t(text) : text);
+
 export class SessionScopeTreeProvider extends SimpleTreeProvider {
   public update(snap: SidebarSnapshot): void {
     if (!snap.session || !snap.contract) {
@@ -66,7 +68,7 @@ export class SessionScopeTreeProvider extends SimpleTreeProvider {
           label: "No active session",
           description: "Click to start",
           icon: "play",
-          command: { command: "intentContract.start", title: "Start Contract" }
+          command: { command: "intentContract.start", title: tr("Start Contract") }
         }
       ]);
       return;
@@ -184,7 +186,7 @@ export class PulseTreeProvider extends SimpleTreeProvider {
       {
         label: `QA / Test Integrity Findings: ${qaCount}`,
         icon: qaCount > 0 ? "warning" : "beaker",
-        command: { command: "intentContract.openDashboard", title: "Open Mission Control" }
+        command: { command: "intentContract.openDashboard", title: `Open ${tr("Mission Control")}` }
       },
       {
         label: `API Breaking Changes: ${apiCount}`,

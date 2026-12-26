@@ -1,4 +1,4 @@
-# Intent Contract — Project Analysis (`v2.0.0`)
+# Intent Contract — Project Analysis (`v2.0.1`)
 
 ## Executive Summary
 
@@ -49,7 +49,7 @@ flowchart LR
 
 ## Module Breakdown & Exact Source Statistics
 
-Measured directly on `src/` (**`191` TypeScript files, `24,890` lines** — **0 files > 350 lines**; largest file: `src/extension/session/controller.ts` at `349` lines):
+Measured directly on `src/` (**`191` TypeScript files, `24,900` lines** — **0 files > 350 lines**; largest file: `src/extension/session/controller.ts` at `349` lines):
 
 | Directory | Files | Lines | Key Responsibilities |
 | --- | ---: | ---: | --- |
@@ -67,9 +67,9 @@ Measured directly on `src/` (**`191` TypeScript files, `24,890` lines** — **0 
 | `src/cli/` | 6 | 831 | `index.ts`, `sarif.ts` (SARIF 2.1.0), `runner/{io,commandsCore,commandsGovernance,commandsQa}.ts` (**23 subcommands**) |
 | `src/mcp/` | 3 | 419 | `server.ts`, `definitions.ts`, `tools.ts` (JSON-RPC 2.0 stdio, `2024-11-05`/`2025-03-26`, **11 tools**) |
 | `src/config/` | 6 | 736 | `agentConfig.ts` facade + `agent/{index,fsHelpers,hooks,launchers}.ts`, `agentSync.ts` |
-| `src/ui/` | 41 | 5,197 | 4-view sidebar, `dashboard/`, `architectureInspector/`, `visualBuilder/`, `contractCustomEditor.ts`, `yamlIntelligence.ts`, `waiverComments.ts`, `testingController.ts` (`addCoverage()`), `fileWatcher.ts` (`vscode.workspace.fs`), `webview/shared.ts` (strict CSP, zero `'unsafe-inline'`), `scopeHelpers/`, CodeLens, QuickFix, gutter bars, Explorer badges, hover, `@intent` chat/LM |
+| `src/ui/` | 41 | 5,207 | 4-view sidebar, `dashboard/`, `architectureInspector/`, `visualBuilder/`, `contractCustomEditor.ts`, `yamlIntelligence.ts`, `waiverComments.ts`, `testingController.ts` (`addCoverage()`), `fileWatcher.ts` (`vscode.workspace.fs`), `webview/shared.ts` (strict CSP, zero `'unsafe-inline'`), `scopeHelpers/`, CodeLens, QuickFix, gutter bars, Explorer badges, hover, `l10n` wiring, `@intent` chat/LM |
 | `src/types/` & `src/util/` | 4 | 55 | Shared type declarations (`sql-js.d.ts`, etc.) and utilities |
-| **Total** | **191** | **24,890** | **0 files > 350 lines** (max: `349`) |
+| **Total** | **191** | **24,900** | **0 files > 350 lines** (max: `349`) |
 
 ---
 
@@ -80,8 +80,8 @@ Measured directly on `src/` (**`191` TypeScript files, `24,890` lines** — **0 
 | **Runtime dependencies** | 3 packages: `picomatch` (`^4.0.2`), `yaml` (`^2.5.1`), `zod` (`^4.6.7`) — zero native C++ addons |
 | **Pure-WASM / Pure-JS Dev Bundled Assets** | `web-tree-sitter` `0.27.3` (`dist/web-tree-sitter.wasm`, `207.77 KB`), `sql.js` `1.17.0` (`dist/sql-wasm.wasm`, `672.15 KB`), `hyparquet-writer` `0.18.12`, offline `media/mermaid.min.js` (`3.18 MB`), shared `media/webview.css` (`9.23 KB`) |
 | **Bundler (`esbuild.mjs`)** | 4 CJS outputs: `dist/extension.js` (`1.1 MB`), `dist/cli.js` (`1.08 MB`), `dist/mcp-server.js` (`921.77 KB`), lazy `dist/typescript.js` (`3.4 MB`) |
-| **VSIX Package** | **`26` files, `3.2 MB`** (`3,358,513` bytes; offline-safe, cross-platform incl. Remote Linux) |
-| **Automated Tests** | **`39` test files, `264` tests passing** (`vitest run --testTimeout=30000 --hookTimeout=30000`) |
+| **VSIX Package** | **`26` files, `3.2 MB`** (`3,358,975` bytes; offline-safe, cross-platform incl. Remote Linux) |
+| **Automated Tests** | **`39` test files, `265` tests passing** (`vitest run --testTimeout=30000 --hookTimeout=30000`) |
 | **Node.js Requirement** | `>= 22.12` |
 | **JSON Schema & Snippets** | `schemas/intent-contract.schema.json` + `snippets/intent-contract.code-snippets` + `l10n/bundle.l10n.json` |
 

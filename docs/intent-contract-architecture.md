@@ -23,7 +23,7 @@ Autonomous AI coding agents (Claude Code, Cursor, Copilot Workspace, Google Anti
 - **Agent Containment Without Frustration**: Intent Contract does not intercept or block file writes while editing or building. It runs asynchronously, computing findings within milliseconds and surfacing diagnostics instantly.
 - **Policy Baseline**: The contract and referenced architecture diagram are loaded from the effective policy baseline, not the dirty working tree. Waivers are read from the separate `.intent/waivers.json` state file and applied only when the baseline contract sets `allow_exceptions: true`.
 - **Non-Invasive Git Hygiene**: Baseline snapshots are captured via an isolated temporary Git index. The developer's real Git staging index and untracked files are never touched or modified.
-- **Supply Chain & Test Defense**: Detects subtle test weakening across JavaScript, TypeScript, Python, and Go, plus supply-chain risks across npm, pip, Go, Cargo, Maven, Gradle, .NET, and Ruby.
+- **Supply Chain & Test Defense**: Detects subtle test weakening and tautological tests across **8 languages** (JS/TS, Python, Go, Java, Kotlin, C#, Rust via built-in AST/structural adapters plus optional local `web-tree-sitter` `.wasm` grammars), plus supply-chain risks across 8 package ecosystems (npm, pip, Go, Cargo, Maven, Gradle, .NET, and Ruby).
 - **Unified Across VS Code, CLI, and MCP**: The exact same detector pipeline powers the VS Code extension, the headless CLI for CI/CD, and the Model Context Protocol (MCP) server for agents.
 
 ### Outcomes
@@ -125,7 +125,7 @@ When a contract is started (`intentContract.start` or `intent-contract start <na
 
 ### 4.3. Batched Diffing & Selective Racy-Git Fast Mode
 When code changes occur:
-1. `createWorkingTreeSnapshot(root, scope.read_only, { mode })` captures the current working tree into a lightweight temporary tree, including ignored files matched by read-only policy. `strict` mode (default for CLI, MCP, hooks, and manual checks) guarantees a fresh full check; `fast` mode (used by the VS Code watch loop and `INTENT_CONTRACT_SNAPSHOT_MODE=fast`) reuses the stat cache via binary `DIRC` v2/v3 selective racy-entry invalidation (`src/git/indexReader.ts`), keeping checks near `~2.0 s` even on `10,000`-file synthetic repos.
+1. `createWorkingTreeSnapshot(root, scope.read_only, { mode })` captures the current working tree into a lightweight temporary tree, including ignored files matched by read-only policy. `strict` mode (default for CLI, MCP, hooks, and manual checks) guarantees a fresh full check; `fast` mode (used by the VS Code watch loop and `INTENT_CONTRACT_SNAPSHOT_MODE=fast`) reuses the stat cache via binary `DIRC` v2/v3 selective racy-entry invalidation (`src/git/indexReader.ts`) with automatic `strict` fallback for `DIRC` v4 / SHA-256 indexes, completing in **`984 ms`** on `10,000`-file synthetic repos (`v2.0.0` measured).
 2. `diffTrees(root, baselineTreeHash, currentTreeHash)` runs `git diff-tree -r -M -z --name-status` and `git diff -M -U3`.
 3. Before and after file contents are fetched in a single batched `git cat-file --batch` subprocess via `readBlobsBatch()` (`src/git/cli.ts`), capping individual blobs at `2 MB` to avoid memory spikes and per-file process spawns.
 
@@ -216,7 +216,7 @@ sequenceDiagram
   - **Implicit Protection**: `.intent/**` (contracts, waivers, state) and diagram files referenced by the contract are implicitly protected as read-only.
 - **Symbol-Level Scope**:
   - Restricts changes to specific functions or classes (e.g., `scope.modify_symbols: ["total", "InvoiceBuilder.total"]`).
-  - `src/detectors/symbolScope.ts` masks comments/strings for **JavaScript/TypeScript** and **Python** (supporting qualified symbols such as `billing.ts::total`).
+  - `src/detectors/symbolScope/` routes JS/TS and Python (with comment/string/triple-quote masking) alongside Go, Java, Kotlin, C#, and Rust through `MultiLangStructuralAdapter` (supporting qualified symbols such as `billing.ts::total`).
   - Separately, `src/ast/tsSymbols.ts` uses the **TypeScript Compiler API** for AST-level **Restore Symbol** quick fixes.
 
 ### 6.2. Dependency & Supply-Chain Detector (`src/detectors/dependencies.ts`)
@@ -325,15 +325,22 @@ The Architecture Drift Inspector (`Intent Contract: View Architecture Drift Insp
 
 The Intent Contract MCP server runs as a standard stdio JSON-RPC server (`intent-contract-mcp`), allowing autonomous agents to verify their own code and self-heal hallucinations.
 
-### 8.1. Supported MCP Tools
+### 8.1. Supported MCP Tools (11 Tools, JSON-RPC 2.0 `2024-11-05` / `2025-03-26`)
 | Tool Name | Parameters | Purpose |
 |---|---|---|
-| `get_active_contract` | None | Returns the active contract definition, intent, allowed modify globs, read-only paths, symbols, and architecture rules. |
-| `verify_intent_contract` | None | Runs verification against current working tree, returning pass/fail status, violation counts, and structured remediation instructions. |
-| `get_remediation_instructions` | None | Returns step-by-step guidance for each active finding to help agents correct code without trial-and-error. |
-| `revert_out_of_scope_files` | `files?: string[]` | Restores out-of-scope files to baseline without changing the Git staging index. |
-| `self_heal_contract` | None | **Autonomous remediation tool**: Reverts out-of-scope files automatically and re-checks the contract, reporting healed status. |
-| `start_intent_contract` | `name: string` | Starts a named contract from `.intent/` when explicitly requested by the user. |
+| `get_active_contract` | `workspace?: string` | Returns the active contract definition, intent, allowed modify globs, read-only paths, symbols, and architecture rules. |
+| `verify_intent_contract` | `workspace?: string` | Runs verification against current working tree, returning pass/fail status, violation counts, and structured remediation instructions. |
+| `get_remediation_instructions` | `workspace?: string` | Returns step-by-step guidance for each active finding to help agents correct code without trial-and-error. |
+| `revert_out_of_scope_files` | `files?: string[]`, `dryRun?: boolean`, `workspace?: string` | Previews (`dryRun: true`) or restores out-of-scope files to baseline without changing the Git staging index. |
+| `self_heal_contract` | `workspace?: string` | **Autonomous remediation tool**: Reverts out-of-scope files automatically and re-checks the contract, reporting healed status. |
+| `start_intent_contract` | `name: string`, `workspace?: string` | Starts a named contract from `.intent/` when explicitly requested by the user. |
+| `check_path` | `path: string`, `workspace?: string` | Checks whether a path is allowed, read-only, high-risk, ignored, or outside `scope.modify`. |
+| `audit_architecture` | `policyPath?: string`, `workspace?: string` | Runs a full-repository architecture audit against `.intent/policy.yaml`. |
+| `restore_symbol` | `file: string`, `selector: string \| number`, `workspace?: string` | Restores a single JS/TS AST symbol back to the active contract baseline. |
+| `get_qa_impact` | `workspace?: string` | Lists modified production files lacking impacted test updates. |
+| `checkpoint` | `action: "list" \| "save" \| "rollback"`, `name?: string`, `workspace?: string` | Lists, saves, or rolls back commit-backed checkpoints. |
+
+Also exposes `roots/list`, `resources` (`intent://active-contract`, `intent://violations`), and `prompts` (`safe_refactor`, `self_heal`).
 
 ### 8.2. Autonomous Agent Self-Correction Loop
 ```mermaid
@@ -383,16 +390,28 @@ sequenceDiagram
 
 ## 10. CLI Reference & CI/CD Integration
 
-### CLI Commands
+### CLI Commands (23 Subcommands + `--version`/`-v` & `--workspace`)
 ```bash
+# Scaffold starter contract or inspect active session status
+intent-contract init [<name>]
+intent-contract status [--format text|json]
+
 # Start a contract session
 intent-contract start <contract-name> [--force]
 
 # Check active contract or verify against a Git ref without a session
-intent-contract check [--base <ref>] [--contract <path>] [--index | --revision <sha>] [--format text|json|github|sarif]
+intent-contract check [--base <ref>] [--contract <path>] [--index | --revision <sha>] [--format text|json|github|sarif] [--explain]
+
+# Replay historical commits against a candidate policy
+intent-contract simulate [--policy <path>] [--since <timespec>] [--limit <n>] [--format text|json]
 
 # Pre-edit advisory path check (used by Claude Code PreToolUse hook)
-intent-contract check-path <file> [--format json]
+intent-contract check-path <file> [--strict] [--format json]
+
+# Manage waivers & launch stdio MCP server
+intent-contract waive <finding-id> --reason <text> [--ticket <id>] [--approver <owner>] [--ttl <hours>] [--emergency]
+intent-contract revoke-waiver <finding-id>
+intent-contract mcp
 
 # Full-repo architecture audit & debt ratchet
 intent-contract audit [--policy .intent/policy.yaml] [--save-baseline .intent/arch-debt.json] [--format text|json|sarif]
@@ -400,33 +419,28 @@ intent-contract audit [--policy .intent/policy.yaml] [--save-baseline .intent/ar
 # Reverse architecture diagram generator (Mermaid or Draw.io)
 intent-contract arch init [--format mermaid|drawio] [--depth 2] [--output docs/architecture.mmd]
 
-# Test/coverage delta gate (LCOV, Cobertura, JUnit, Vitest/Jest JSON) & policy self-testing
+# QA suite: report delta, policy self-tests, quarantine ledger, mutation score, local WASM grammars
 intent-contract verify-tests --baseline <report> --current <report> [--min-coverage <pct>] [--format text|json]
 intent-contract test-policy [.intent/policy.test.yaml] [--format text|json]
+intent-contract quarantine [--file .intent/quarantine.yaml] [--format text|json]
+intent-contract mutation --report <path> [--min-kill-rate <pct>] [--format text|json]
+intent-contract grammars <status|install --from <dir>> [--format text|json]
 
 # Baseline checkpoints
 intent-contract checkpoint <save|list|rollback> [name]
 
-# Generate AI safety compliance certificate (optional badge, PR comment, and Ed25519 signed receipt)
+# Generate AI safety compliance certificate (optional badge, PR comment, and Ed25519 v2 signed receipt)
 intent-contract report [--output <path>] [--badge <path>] [--pr-comment <path>] [--sign-key <ed25519.pem>]
-intent-contract report --verify <receipt.json> [--public-key <pub.pem>]
+intent-contract report --verify <receipt.json> [--public-key <pub.pem>] [--allow-self-signed]
 
-# Inspect optional local drift history (.intent/history.jsonl)
-intent-contract history [--format text|json]
+# Inspect & export drift history (real binary SQLite 3 & Apache Parquet via pure-WASM/JS)
+intent-contract history [--limit <n>] [--format text|json] [--export json|csv|sql|sqlite|parquet [--output <path>]]
 
-# Revert a file back to its captured baseline
+# Revert a file, install auto-update-safe Git hooks, show guide, or stop session
 intent-contract revert <file-path>
-
-# Install Git pre-commit and pre-push hooks
 intent-contract hook install
-
-# Display quick guide summary
 intent-contract guide
-
-# Stop the active contract session
 intent-contract stop
-
-# Run any command against a specific repository path
 intent-contract --workspace <repo-path> <command>
 ```
 
@@ -483,15 +497,14 @@ jobs:
 
 ---
 
-## 12. `v1.0.x` Modular Additions (Phases 0–5 & Post-Release Refactor)
+## 12. `v2.0.x` Modular Architecture (Phases 0–10 Complete)
 
 | Area | Key Modules | Capabilities |
 | --- | --- | --- |
-| **Extension Entrypoint** | `src/extension.ts`, `src/extension/helpers.ts`, `src/extension/commands.ts`, `src/extension/sessionController.ts` | Slimmed `src/extension.ts` from `1,115` to `109` lines with zero circular imports, `32/32` `package.json` commands (+ internal `statusClick`), and multi-root `CODEOWNERS` cache refresh on workspace switches. |
-| **Core Engine** | `src/core/engine.ts`, `src/core/sessionManager.ts` | Multi-root `ContractEngine` shared by VS Code, CLI, MCP, and Git hooks; batched `git cat-file --batch` & `git update-index -z --index-info`; binary `DIRC` v2/v3 selective racy invalidation (`src/git/indexReader.ts`). |
-| **3-Tier Policy Engine** | `src/contract/merger.ts`, `src/contract/schema.ts` | Monotonic merge of Tier 1 (`.intent/policy.yaml`), Tier 2 (`.intent/qa.yaml`), and Tier 3 task contracts; rejects downstream weakening. |
-| **Architecture & Debt** | `src/architecture/graphAnalysis.ts`, `src/architecture/generator.ts` | Tarjan SCC cycles, BFS transitive `forbid_edges`, `public_api_only`, `max_fan_out`, stale edges, `.intent/arch-debt.json` ratchet, and deterministic Mermaid/Draw.io generation. |
-| **AST & Multi-Lang QA** | `src/ast/adapter.ts`, `src/ast/tsAdapter.ts`, `src/ast/tsSymbols.ts`, `src/ast/multiLangAdapter.ts`, `src/ast/treeSitterAdapter.ts`, `src/detectors/testIntegrityV2.ts`, `src/qa/*` | TS Compiler API AST adapter, surgical `Restore Symbol`, zero-bloat Python/Go/Java/Kotlin/C#/Rust parity, optional local `web-tree-sitter` `.wasm` loader, Anti-Faking-Green v2, report delta gate, and `test-policy`. |
-| **Enterprise & Cockpit** | `src/state/signedReceipt.ts`, `src/state/history.ts`, `src/cli/sarif.ts`, `src/ui/sidebarViews.ts`, `src/ui/fileDecorations.ts`, `src/ui/gutterDecorations.ts`, `src/ui/hoverProvider.ts`, `src/ui/chatIntegration.ts` | Ed25519 signed audit receipts, optional JSONL drift history, SARIF 2.1.0, 4-view sidebar, Explorer badges, inline gutter bars, `@intent` chat participant / LM tools, and `PreToolUse` hooks. |
-| **Waiver Parity & Scale** | `src/state/report.ts`, `src/state/violations.ts`, `test/ui/scopeHelpers.test.ts`, `scripts/bench.mjs` | Unified `filterActiveFindings(..., contract, codeowners)` across all surfaces (`v1.0.1`), `scopeHelpers` rollback/guard unit tests, and batched `1k`/`3k`/`10k` synthetic benchmarks (`fast` mode ~`2.0 s` across `1k`–`10k` files). |
-| **Offline-Safe Release** | `.github/workflows/release.yml`, `docs/remote-ssh-troubleshooting.md`, `esbuild.mjs` | Shared lazy-loaded `dist/typescript.js` chunk, tag-triggered GitHub Releases with SHA-256 checksums, zero external SVG badges, and Remote-SSH diagnostics guide. |
+| **Extension & Multi-Root** | `src/extension.ts` (`188` lines), `src/extension/helpers.ts`, `src/extension/commands.ts`, `src/extension/session/*` | `32/32` `package.json` commands (+ internal `statusClick`), simultaneous multi-root `repos` map with live background checks (`checkSingleRepoState` / `refreshBackgroundRepos`), Workspace Trust gating, and `vscode.workspace.fs` file watching. |
+| **Core Engine & Git** | `src/core/{engine,sessionManager}.ts`, `src/runtime/contracts/*`, `src/git/{cli,snapshot,diff,indexReader,virtualTree,revert,checkpoints}.ts` | Per-repo mutex, `AbortSignal`, epoch guard, worktree-safe locking, zero-checkout `VirtualTreeFs`, `DIRC` v2/v3 fast mode with v4 fallback (`984 ms` on `10,000` files), commit-backed checkpoints. |
+| **3-Tier Policy & Federation** | `src/contract/{schema,loader,template,federation}.ts`, `src/contract/merger/*` | Native Zod v4, monotonic 3-tier merge (`.intent/policy.yaml` → `.intent/qa.yaml` → task YAML), local `extends:` with SHA-256 lockfile, fail-closed `CODEOWNERS`/TTL/break-glass waivers. |
+| **Architecture & Debt** | `src/architecture/{graphIndex,graphAnalysis,generator,simulate}.ts`, `src/architecture/diagramParser/*` | Blob-SHA incremental full-graph index (`20,000`-entry cap), Tarjan SCC cycles, BFS transitive `forbid_edges`, `public_api_only`, `max_fan_out`, stale edges, debt ratchet, `arch init`, and historical `simulate`. |
+| **AST, QA & Enterprise** | `src/ast/{adapter,ts/*,multiLang/*,treeSitter/*}`, `src/detectors/*`, `src/qa/*`, `src/state/{signedReceipt,history,historyExport}.ts` | 8-language AST fabric, bundled pure-WASM `web-tree-sitter` runtime (`dist/web-tree-sitter.wasm`), Anti-Faking-Green v2, diff coverage, reverse-import `test_impact`, `mutationScore`, `quarantine.yaml`, AST-verified `@req` traceability, Dashboard Coverage Matrix (`repoTestScanner.ts`), Ed25519 v2 signed receipts, and real binary SQLite 3 (`sql.js`) / Apache Parquet (`hyparquet-writer`) exports. |
+| **IDE-Native Cockpit** | `src/ui/{dashboard/*,architectureInspector/*,visualBuilder/*,contractCustomEditor,yamlIntelligence,waiverComments,testingController,fileDecorations,gutterDecorations,hoverProvider,chatIntegration}.ts`, `media/webview.css` | Shared ThemeColor stylesheet with strict CSP (zero `'unsafe-inline'`), ARIA landmarks/tabs/live regions, panel serializers & `getState`/`setState`, bidirectional visual YAML designer, `Comments API` threads, native `TestController` with `TestRun.addCoverage()` badges, `l10n` / `package.nls.json`, and `@intent` chat/LM tools. |
+| **Decomposition & Release** | All `191` `src/**/*.ts` files (`24,890` lines), `.github/workflows/release.yml`, `esbuild.mjs` | **0 files > 350 lines** (max: `349`), zero native C++ addons, `26 files / 3.2 MB` offline-safe cross-platform VSIX (Windows, macOS, Remote Linux), `scripts/attest-receipt.mjs`, and SHA-256 checksummed GitHub Releases. |

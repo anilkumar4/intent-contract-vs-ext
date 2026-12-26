@@ -175,13 +175,13 @@ export class FindingsTreeProvider implements vscode.TreeDataProvider<TreeNode> {
             kind: "empty",
             message: "Start a Contract Session...",
             icon: new vscode.ThemeIcon("play"),
-            command: { command: "intentContract.start", title: "Start Contract" }
+            command: { command: "intentContract.start", title: typeof vscode.l10n?.t === "function" ? vscode.l10n.t("Start Contract") : "Start Contract" }
           },
           {
             kind: "empty",
             message: "Visual Contract Builder...",
             icon: new vscode.ThemeIcon("symbol-event"),
-            command: { command: "intentContract.visualBuilder", title: "Visual Contract Builder" }
+            command: { command: "intentContract.visualBuilder", title: typeof vscode.l10n?.t === "function" ? vscode.l10n.t("Visual Contract Builder") : "Visual Contract Builder" }
           },
           {
             kind: "empty",

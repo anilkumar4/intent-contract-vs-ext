@@ -1,7 +1,11 @@
 export const DASHBOARD_CLIENT_SCRIPT = `
     (function () {
       const vscode = acquireVsCodeApi();
+      const persisted = (typeof vscode.getState === 'function' ? vscode.getState() : null) || {};
       let state = JSON.parse(document.getElementById('initialDashboardState').textContent || '{}');
+      if ((!state.trend || state.trend.length === 0) && Array.isArray(persisted.trend) && persisted.trend.length > 0) {
+        state.trend = persisted.trend;
+      }
       const el = (tag, text, cls) => {
         const node = document.createElement(tag);
         if (text !== undefined && text !== null) node.textContent = String(text);
@@ -124,6 +128,8 @@ export const DASHBOARD_CLIENT_SCRIPT = `
           });
           table.append(thead, tbody);
           container.replaceChildren(table);
+        }
+        if (typeof vscode.setState === 'function') {
           vscode.setState({ trend: state.trend || [], savedAt: Date.now() });
         }
 

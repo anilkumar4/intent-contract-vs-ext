@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [2.0.1] - 2026-12-26
+
+Post-release alignment patch fixing a broken keybinding command ID, wiring `package.nls.json` and `vscode.l10n.t(...)`, completing Dashboard trend reload persistence, and syncing remaining stale docs.
+
+### Fixed
+- **Keybinding Command Mismatch**: Updated `ctrl+alt+i c` / `cmd+alt+i c` in `package.json` from unregistered `intentContract.check` to registered `intentContract.recheck`.
+- **Dashboard Reload Persistence**: Updated `src/ui/dashboard/clientScript.ts` to read `vscode.getState()` on startup and call `vscode.setState()` on every render (including `0` violations).
+- **Manifest & Runtime Localization Wiring**: Wired `%displayName%`, `%description%`, `%view.session%`, `%view.findings%`, `%view.waivers%`, and `%view.pulse%` in `package.json` to `package.nls.json`, and wired `vscode.l10n.t(...)` (with mock-safe fallback) for bundled keys in `src/ui/statusBar.ts`, `src/ui/sidebarViews.ts`, and `src/ui/treeView.ts`.
+- **Docs Sync**: Updated `docs/intent-contract-architecture.md` (Section 12, 11 MCP tools, 23 CLI subcommands, 8-language symbol scope, `984 ms` 10k-file `fast` benchmark), `docs/vibe-coding-guide.md` (`984 ms`), `docs/v2-deep-audit-and-redesign-plan.md` (`fileWatcher.ts` `vscode.workspace.fs` note), `docs/how-to-investigate-issues.md`, `.github/ISSUE_TEMPLATE/bug_report.yml`, and `project_analysis.md`.
+- **Regression Guards**: Expanded `test/core/v2-alignment.test.ts` to enforce keybinding command registration, `package.nls.json` token parity, and Dashboard `getState`/`setState` persistence.
+
+---
+
 ## [2.0.0] - 2026-12-26
 
 Major v2.0.0 release completing Phase 9 (`5707852`), Phase 10 (`fdef697`), bundled pure-WASM `web-tree-sitter` / binary SQLite / Apache Parquet (`d1dbf3f`), Section 8 top-5 module decomposition (`eeb61d4`), full `≤ 350`-line decomposition across all `src/` modules, strict external-CSS webview CSP (zero `'unsafe-inline'`), VS Code Test Explorer coverage badges, live multi-root background checks, and `v2.0.0` docs/schema alignment (`39/39` test files, `264/264` tests verified).
