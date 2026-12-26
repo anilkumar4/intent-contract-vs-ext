@@ -116,6 +116,10 @@ export async function openVibeCodingGuide(context: vscode.ExtensionContext): Pro
 }
 
 export async function configureAgentsPrompt(context: vscode.ExtensionContext, repoRoot: string): Promise<void> {
+  if (!vscode.workspace.isTrusted) {
+    void vscode.window.showWarningMessage("Trust this workspace before writing AI agent MCP configs or Git hooks.");
+    return;
+  }
   const items: Array<vscode.QuickPickItem & { integration: AgentIntegration }> = [
     { label: "Cursor", description: ".cursor/mcp.json + .cursor/rules/intent-contract.mdc", picked: true, integration: "cursor" },
     { label: "Google Antigravity", description: ".agents/mcp_config.json + .agents/rules/intent-contract.md", picked: true, integration: "antigravity" },

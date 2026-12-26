@@ -10,6 +10,18 @@ export class ContractStatusBar {
     this.item.show();
   }
 
+  setChecking(contractName: string | undefined): void {
+    this.item.text = `$(sync~spin) Contract: ${contractName ?? "checking..."}`;
+    this.item.backgroundColor = undefined;
+    this.item.tooltip = "Verifying Intent Contract against the pinned baseline...";
+  }
+
+  setError(message: string): void {
+    this.item.text = "$(shield) Intent: Check Error";
+    this.item.backgroundColor = new vscode.ThemeColor("statusBarItem.errorBackground");
+    this.item.tooltip = message;
+  }
+
   update(contractName: string | undefined, findings: Finding[]): void {
     if (!contractName) {
       this.item.text = "$(shield) Intent: Off";
@@ -17,14 +29,18 @@ export class ContractStatusBar {
       this.item.tooltip = "Start a local Intent Contract to detect changes against a baseline.";
       return;
     }
-    this.item.text = `$(shield) Contract: ${contractName} · ${findings.length} ${findings.length === 1 ? "violation" : "violations"}`;
-    const hasError = findings.some((finding) => finding.severity === "error");
+    const errors = findings.filter((finding) => finding.severity === "error").length;
+    const warnings = findings.filter((finding) => finding.severity === "warning").length;
+    const summary = findings.length === 0
+      ? "0 violations"
+      : `${errors}E ${warnings}W`;
+    this.item.text = `$(shield) Contract: ${contractName} · ${summary}`;
     this.item.backgroundColor = findings.length === 0
       ? undefined
-      : new vscode.ThemeColor(hasError ? "statusBarItem.errorBackground" : "statusBarItem.warningBackground");
+      : new vscode.ThemeColor(errors > 0 ? "statusBarItem.errorBackground" : "statusBarItem.warningBackground");
     this.item.tooltip = findings.length === 0
       ? "No active findings. Intent Contract detects changes after they are written."
-      : "Intent Contract detects changes after they are written. Click to view findings.";
+      : `${errors} error(s), ${warnings} warning(s). Click to view findings or open Mission Control.`;
   }
 
   dispose(): void {

@@ -6,6 +6,7 @@ import { createScopedWorkspaceWatcher } from "./ui/fileWatcher";
 import { IntentContractHoverProvider } from "./ui/hoverProvider";
 import { IntentContractCodeActionProvider } from "./ui/quickFix";
 import { VisualContractBuilderPanel } from "./ui/visualBuilder";
+import { registerContractYamlIntelligence } from "./ui/yamlIntelligence";
 import { registerExtensionCommands } from "./extension/commands";
 import { openVibeCodingGuide } from "./extension/helpers";
 import { ExtensionController } from "./extension/sessionController";
@@ -13,9 +14,11 @@ import { ExtensionController } from "./extension/sessionController";
 let activeController: ExtensionController | undefined;
 
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
-  const configuredWasmDir = vscode.workspace.getConfiguration("intentContract").get<string>("treeSitterWasmDir", "");
-  if (configuredWasmDir) {
-    process.env.INTENT_CONTRACT_TREE_SITTER_WASM_DIR = configuredWasmDir;
+  if (vscode.workspace.isTrusted) {
+    const configuredWasmDir = vscode.workspace.getConfiguration("intentContract").get<string>("treeSitterWasmDir", "");
+    if (configuredWasmDir) {
+      process.env.INTENT_CONTRACT_TREE_SITTER_WASM_DIR = configuredWasmDir;
+    }
   }
 
   const controller = new ExtensionController(context);
@@ -61,6 +64,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     () => controller.getRoot(),
     () => controller.runCheck("strict")
   );
+  registerContractYamlIntelligence(context);
   registerExtensionCommands(context, controller);
 
   let scopedWatcher = createScopedWorkspaceWatcher({
@@ -71,6 +75,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     { dispose: () => scopedWatcher.dispose() },
     vscode.workspace.onDidChangeConfiguration((event) => {
       if (event.affectsConfiguration("intentContract.treeSitterWasmDir")) {
+        if (!vscode.workspace.isTrusted) {
+          delete process.env.INTENT_CONTRACT_TREE_SITTER_WASM_DIR;
+          return;
+        }
         const nextDir = vscode.workspace.getConfiguration("intentContract").get<string>("treeSitterWasmDir", "");
         if (nextDir) process.env.INTENT_CONTRACT_TREE_SITTER_WASM_DIR = nextDir;
         else delete process.env.INTENT_CONTRACT_TREE_SITTER_WASM_DIR;
@@ -100,7 +108,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
   const extensionVersion = (context.extension?.packageJSON as { version?: string } | undefined)?.version ?? packageManifest.version;
   const lastSeenVersion = context.globalState.get<string>("lastSeenGuideVersion");
-  if (lastSeenVersion !== extensionVersion) {
+  const versionLine = (v: string | undefined): string => {
+    const match = /^(\d+\.\d+)/.exec(v ?? "");
+    return match ? match[1] : "";
+  };
+  if (versionLine(lastSeenVersion) !== versionLine(extensionVersion)) {
     void context.globalState.update("lastSeenGuideVersion", extensionVersion);
     void vscode.window.showInformationMessage(
       `Welcome to Intent Contract v${extensionVersion}! Guard your workspace during vibe coding with autonomous agents.`,

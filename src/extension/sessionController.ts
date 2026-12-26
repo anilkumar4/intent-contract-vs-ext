@@ -370,6 +370,7 @@ export class ExtensionController implements vscode.Disposable {
       this.session = pinnedSession;
     }
     try {
+      this.statusBar.setChecking(this.contract?.name ?? this.session?.activeContract);
       const totalStart = Date.now();
       const activePolicyTree = policyTreeHash(this.session);
       const snapshotStart = Date.now();
@@ -421,6 +422,7 @@ export class ExtensionController implements vscode.Disposable {
       );
     } catch (error) {
       const message = `Intent Contract check failed: ${errorMessage(error)}`;
+      this.statusBar.setError(message);
       this.output.appendLine(message);
       void vscode.window.showErrorMessage(message);
     }
@@ -456,6 +458,7 @@ export class ExtensionController implements vscode.Disposable {
     this.waiversTreeProvider.update({ root: repoRoot, session: activeSession, contract: activeContract, findings: this.findings, waivers: this.waivers, codeowners: this.latestCodeowners, architectureAnalysis: this.latestArchitectureAnalysis });
     this.pulseTreeProvider.update({ root: repoRoot, session: activeSession, contract: activeContract, findings: this.findings, waivers: this.waivers, codeowners: this.latestCodeowners, architectureAnalysis: this.latestArchitectureAnalysis });
     this.statusBar.update(activeContract.name, active);
+    void vscode.commands.executeCommand("setContext", "intentContract.sessionActive", true);
   }
 
   private clearSessionStateAndUi(refreshPanels: boolean): void {
@@ -466,6 +469,7 @@ export class ExtensionController implements vscode.Disposable {
     this.waivers = new Map();
     this.latestCodeowners = undefined;
     this.latestArchitectureAnalysis = undefined;
+    void vscode.commands.executeCommand("setContext", "intentContract.sessionActive", false);
     this.diagnostics.update(undefined, []);
     this.fileDecorationProvider.update({ root: undefined, contract: undefined, findings: [] });
     this.gutterDecorator.update({ root: undefined, findings: [], changes: [] });

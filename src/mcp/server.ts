@@ -2,12 +2,13 @@ import readline from "node:readline";
 import packageManifest from "../../package.json";
 import { findRepositoryRoot } from "../git/cli";
 import { ContractEngine } from "../core/engine";
+import { checkPathAgainstActivePolicy, revertIntentSymbol } from "../runtime/contracts";
 import { readSession } from "../state/session";
 
 const engine = new ContractEngine();
 
 const MCP_PROTOCOL_VERSION = "2024-11-05";
-const SUPPORTED_PROTOCOL_VERSIONS = ["2024-11-05"];
+const SUPPORTED_PROTOCOL_VERSIONS = ["2024-11-05", "2025-03-26"];
 
 interface JsonRpcRequest {
   jsonrpc: "2.0";
@@ -45,13 +46,21 @@ export async function handleRpcMessage(message: string, root: string): Promise<s
         : MCP_PROTOCOL_VERSION;
       result = {
         protocolVersion,
-        capabilities: { tools: {} },
+        capabilities: { tools: {}, resources: {}, prompts: {} },
         serverInfo: { name: "intent-contract", version: packageManifest.version }
       };
     } else if (request.method === "ping") {
       result = {};
     } else if (request.method === "tools/list") {
       result = { tools: toolDefinitions };
+    } else if (request.method === "resources/list") {
+      result = { resources: resourceDefinitions };
+    } else if (request.method === "resources/read") {
+      result = await readResource(root, request.params ?? {});
+    } else if (request.method === "prompts/list") {
+      result = { prompts: promptDefinitions };
+    } else if (request.method === "prompts/get") {
+      result = getPrompt(request.params ?? {});
     } else if (request.method === "tools/call") {
       try {
         result = await callTool(root, request.params ?? {});
@@ -86,10 +95,13 @@ export async function runMcpServer(workspacePath = process.cwd()): Promise<void>
   }
 }
 
-async function callTool(root: string, params: Record<string, unknown>): Promise<unknown> {
+async function callTool(defaultRoot: string, params: Record<string, unknown>): Promise<unknown> {
   const name = params.name;
   const args = isRecord(params.arguments) ? params.arguments : {};
   if (typeof name !== "string") throw new Error("tools/call requires a tool name.");
+  const root = typeof args.workspace === "string" && args.workspace.trim()
+    ? await findRepositoryRoot(args.workspace.trim())
+    : defaultRoot;
 
   if (name === "get_active_contract") {
     const active = await engine.getActive(root);
@@ -116,6 +128,14 @@ async function callTool(root: string, params: Record<string, unknown>): Promise<
     });
   }
   if (name === "revert_out_of_scope_files") {
+    if (args.dryRun === true) {
+      const preview = await engine.previewRevertOutOfScope(root);
+      return toolResult({
+        dryRun: true,
+        scopeFiles: preview.scopeFiles,
+        skippedNonScopeFiles: preview.skippedNonScopeFiles
+      });
+    }
     let files: string[] | undefined;
     if (args.files !== undefined) {
       if (!Array.isArray(args.files) || args.files.some((file) => typeof file !== "string")) {
@@ -129,6 +149,31 @@ async function callTool(root: string, params: Record<string, unknown>): Promise<
       count: result.reverted.length,
       skippedNonScopeFiles: result.skippedNonScopeFiles
     });
+  }
+  if (name === "check_path") {
+    if (typeof args.path !== "string" || !args.path.trim()) throw new Error("path is required.");
+    const check = await checkPathAgainstActivePolicy(root, args.path.trim());
+    return toolResult({ ...check });
+  }
+  if (name === "audit_architecture") {
+    const policyPath = typeof args.policyPath === "string" && args.policyPath.trim() ? args.policyPath.trim() : undefined;
+    const audit = await engine.auditArchitecture(root, { policyPath });
+    return toolResult({
+      passed: audit.passed,
+      errorCount: audit.errorCount,
+      warningCount: audit.warningCount,
+      findings: audit.analysis.findings,
+      cycles: audit.analysis.cycles,
+      staleEdges: audit.analysis.staleEdges
+    });
+  }
+  if (name === "restore_symbol") {
+    if (typeof args.file !== "string" || !args.file.trim()) throw new Error("file is required.");
+    if (typeof args.selector !== "string" && typeof args.selector !== "number") {
+      throw new Error("selector (symbol name or 1-indexed line) is required.");
+    }
+    const restored = await revertIntentSymbol(root, args.file.trim(), args.selector);
+    return toolResult({ ...restored });
   }
   if (name === "start_intent_contract") {
     if (typeof args.name !== "string" || !args.name.trim()) throw new Error("name must identify a contract in .intent/.");
@@ -203,40 +248,110 @@ export function workspaceArgument(argv: string[]): string {
   return index >= 0 && argv[index + 1] ? argv[index + 1] : process.cwd();
 }
 
+async function readResource(root: string, params: Record<string, unknown>): Promise<unknown> {
+  const uri = params.uri;
+  if (uri === "intent://active-contract") {
+    const active = await engine.getActive(root);
+    return { contents: [{ uri, mimeType: "application/x-yaml", text: active.yaml }] };
+  }
+  if (uri === "intent://violations") {
+    const check = await engine.check(root);
+    return { contents: [{ uri, mimeType: "application/json", text: JSON.stringify(check.findings, null, 2) }] };
+  }
+  throw new Error(`Unknown resource URI: ${String(uri)}`);
+}
+
+function getPrompt(params: Record<string, unknown>): unknown {
+  const name = params.name;
+  if (name === "safe_refactor") {
+    return {
+      description: "Refactor within the active Intent Contract boundary",
+      messages: [{
+        role: "user",
+        content: { type: "text", text: "Call get_active_contract first, perform minimal edits inside scope.modify only, then call verify_intent_contract before completing." }
+      }]
+    };
+  }
+  if (name === "self_heal") {
+    return {
+      description: "Resolve active Intent Contract violations cleanly",
+      messages: [{
+        role: "user",
+        content: { type: "text", text: "Call get_remediation_instructions, revert out-of-scope edits via self_heal_contract, fix any remaining in-scope errors, and re-verify." }
+      }]
+    };
+  }
+  throw new Error(`Unknown prompt: ${String(name)}`);
+}
+
+const resourceDefinitions = [
+  { uri: "intent://active-contract", name: "Active Intent Contract", mimeType: "application/x-yaml", description: "Pinned YAML text of the active contract." },
+  { uri: "intent://violations", name: "Active Contract Violations", mimeType: "application/json", description: "Current active findings from strict verification." }
+];
+
+const promptDefinitions = [
+  { name: "safe_refactor", description: "Guide an agent to refactor strictly inside the active contract boundary." },
+  { name: "self_heal", description: "Guide an agent to revert out-of-scope edits and resolve remaining violations." }
+];
+
 const toolDefinitions = [
   {
     name: "get_active_contract",
     description: "Return the active Intent Contract and its exact file, symbol, forbidden-rule, and architecture boundaries.",
-    inputSchema: { type: "object", properties: {}, additionalProperties: false }
+    inputSchema: { type: "object", properties: { workspace: { type: "string" } }, additionalProperties: false }
   },
   {
     name: "verify_intent_contract",
     description: "Check the active contract against the current working tree and return findings with remediation instructions.",
-    inputSchema: { type: "object", properties: {}, additionalProperties: false }
+    inputSchema: { type: "object", properties: { workspace: { type: "string" } }, additionalProperties: false }
   },
   {
     name: "revert_out_of_scope_files",
     description: "Restore files with active scope violations to the active contract baseline without changing the Git staging index.",
     inputSchema: {
       type: "object",
-      properties: { files: { type: "array", items: { type: "string" }, description: "Optional repository-relative subset of scope-violating files." } },
+      properties: {
+        files: { type: "array", items: { type: "string" }, description: "Optional repository-relative subset of scope-violating files." },
+        dryRun: { type: "boolean", description: "When true, preview which files would be reverted without modifying disk." },
+        workspace: { type: "string" }
+      },
       additionalProperties: false
     }
   },
   {
     name: "start_intent_contract",
     description: "Start a named contract from .intent/ when the user has instructed you to do so.",
-    inputSchema: { type: "object", properties: { name: { type: "string" } }, required: ["name"], additionalProperties: false }
+    inputSchema: { type: "object", properties: { name: { type: "string" }, workspace: { type: "string" } }, required: ["name"], additionalProperties: false }
   },
   {
     name: "get_remediation_instructions",
     description: "Retrieve actionable step-by-step remediation instructions for all active contract findings to guide code correction.",
-    inputSchema: { type: "object", properties: {}, additionalProperties: false }
+    inputSchema: { type: "object", properties: { workspace: { type: "string" } }, additionalProperties: false }
   },
   {
     name: "self_heal_contract",
     description: "Automatically revert only out-of-scope and read-only scope violations back to the contract baseline, preserving in-scope files that require targeted fixes (such as test weakening or architecture drift).",
-    inputSchema: { type: "object", properties: {}, additionalProperties: false }
+    inputSchema: { type: "object", properties: { workspace: { type: "string" } }, additionalProperties: false }
+  },
+  {
+    name: "check_path",
+    description: "Check whether a repository-relative path is allowed, read-only, high-risk, ignored, or outside scope.modify.",
+    inputSchema: { type: "object", properties: { path: { type: "string" }, workspace: { type: "string" } }, required: ["path"], additionalProperties: false }
+  },
+  {
+    name: "audit_architecture",
+    description: "Run a full-repository architecture audit against .intent/policy.yaml.",
+    inputSchema: { type: "object", properties: { policyPath: { type: "string" }, workspace: { type: "string" } }, additionalProperties: false }
+  },
+  {
+    name: "restore_symbol",
+    description: "Restore a single TypeScript/JavaScript AST symbol back to the active contract baseline.",
+    inputSchema: {
+      type: "object",
+      properties: { file: { type: "string" }, selector: { type: ["string", "number"] }, workspace: { type: "string" } },
+      required: ["file", "selector"],
+      additionalProperties: false
+    }
   }
 ];
 

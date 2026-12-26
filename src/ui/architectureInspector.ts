@@ -529,7 +529,7 @@ export class ArchitectureInspectorPanel {
           mermaid.initialize({
             startOnLoad: false,
             theme: state.theme || 'dark',
-            flowchart: { curve: 'basis', htmlLabels: true }
+            flowchart: { curve: 'basis', htmlLabels: false }
           });
           await mermaid.run({ nodes: [graphEl] });
         } catch {

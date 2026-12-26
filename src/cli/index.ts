@@ -2,6 +2,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import packageManifest from "../../package.json";
 import { findRepositoryRoot } from "../git/cli";
 import { ContractEngine } from "../core/engine";
 import {
@@ -41,11 +42,32 @@ interface CheckOptions {
 
 export async function runCli(argv: string[], workingDirectory = process.cwd()): Promise<number> {
   const engine = new ContractEngine();
-  const workspaceIndex = argv.indexOf("--workspace");
-  const workspace = workspaceIndex >= 0 && argv[workspaceIndex + 1] ? path.resolve(workingDirectory, argv[workspaceIndex + 1]) : workingDirectory;
   const filtered = [...argv];
-  if (workspaceIndex >= 0) filtered.splice(workspaceIndex, 2);
+  let workspace = workingDirectory;
+  const wsEqIndex = filtered.findIndex((arg) => arg.startsWith("--workspace="));
+  const wsIndex = filtered.indexOf("--workspace");
+  if (wsEqIndex >= 0) {
+    const value = filtered[wsEqIndex].slice("--workspace=".length).trim();
+    if (!value) {
+      process.stderr.write("intent-contract: --workspace requires a value.\n");
+      return 2;
+    }
+    workspace = path.resolve(workingDirectory, value);
+    filtered.splice(wsEqIndex, 1);
+  } else if (wsIndex >= 0) {
+    const value = filtered[wsIndex + 1];
+    if (!value || value.startsWith("-")) {
+      process.stderr.write("intent-contract: --workspace requires a value.\n");
+      return 2;
+    }
+    workspace = path.resolve(workingDirectory, value);
+    filtered.splice(wsIndex, 2);
+  }
   const command = filtered[0];
+  if (command === "--version" || command === "-v") {
+    process.stdout.write(`${packageManifest.version}\n`);
+    return 0;
+  }
   if (!command || command === "--help" || command === "-h") {
     writeUsage();
     return command ? 0 : 2;
@@ -57,6 +79,65 @@ export async function runCli(argv: string[], workingDirectory = process.cwd()): 
 
   try {
     const root = await findRepositoryRoot(workspace);
+    if (command === "status") {
+      const existing = await readSession(root);
+      if (!existing) {
+        process.stdout.write("No active Intent Contract session.\n");
+        return 0;
+      }
+      const active = await getActiveContract(root);
+      const result = await engine.check(root);
+      const fmt = filtered.includes("--format") && filtered[filtered.indexOf("--format") + 1] === "json" ? "json" : "text";
+      if (fmt === "json") {
+        process.stdout.write(JSON.stringify({
+          active: true,
+          contract: active.contract.name,
+          path: active.path,
+          baselineTreeHash: active.session.baselineTreeHash,
+          passed: result.passed,
+          errorCount: result.errorCount,
+          warningCount: result.warningCount,
+          waiverCount: result.waivers.size
+        }, null, 2) + "\n");
+      } else {
+        process.stdout.write(
+          `Active contract: ${active.contract.name} (${active.path})\n` +
+          `Baseline: ${active.session.baselineTreeHash.slice(0, 12)}\n` +
+          `Status: ${result.passed ? "PASSED" : "FAILED"} (${result.errorCount} error(s), ${result.warningCount} warning(s), ${result.waivers.size} waiver(s))\n`
+        );
+      }
+      return 0;
+    }
+    if (command === "init") {
+      const targetName = filtered.find((arg, idx) => idx > 0 && !arg.startsWith("-")) ?? "task";
+      const safeName = targetName.replace(/[^A-Za-z0-9_-]/g, "-") || "task";
+      const outPath = path.join(root, ".intent", `${safeName}.yaml`);
+      try {
+        await fs.access(outPath);
+        throw new Error(`Contract file already exists: .intent/${safeName}.yaml`);
+      } catch (err: unknown) {
+        if (err instanceof Error && err.message.startsWith("Contract file already exists")) throw err;
+      }
+      await fs.mkdir(path.dirname(outPath), { recursive: true });
+      const starter = [
+        `name: ${safeName}`,
+        `intent: "Describe the scoped change goal"`,
+        "scope:",
+        "  modify:",
+        "    - src/**",
+        "  read_only:",
+        "    - .github/**",
+        "forbid:",
+        "  - new_dependencies",
+        "  - test_weakening",
+        "  - high_risk_files",
+        "allow_exceptions: false",
+        ""
+      ].join("\n");
+      await fs.writeFile(outPath, starter, "utf8");
+      process.stdout.write(`Created starter contract: .intent/${safeName}.yaml\n`);
+      return 0;
+    }
     if (command === "start") {
       const force = filtered.includes("--force") || filtered.includes("-f");
       const name = filtered.find((arg, idx) => idx > 0 && !arg.startsWith("-"));
@@ -590,9 +671,12 @@ function requireValue(args: string[], index: number, option: string): string {
 function writeUsage(): void {
   process.stdout.write(
     "Intent Contract CLI\n\n" +
+    "  intent-contract init [<name>]\n" +
+    "  intent-contract status [--format text|json]\n" +
     "  intent-contract start <contract-name> [--force]\n" +
     "  intent-contract check [--base <git-ref>] [--contract <path>] [--format text|json|github|sarif] [--index | --revision <commit>] [--explain]\n" +
     "  intent-contract simulate [--policy <path>] [--since <timespec>] [--limit <n>] [--format text|json]\n" +
+    "  intent-contract --version | -v\n" +
     "  intent-contract audit [--policy <path>] [--save-baseline <path>] [--format text|json|sarif]\n" +
     "  intent-contract arch init [--format mermaid|drawio] [--depth <n>] [--output <path>]\n" +
     "  intent-contract report [--output <path>] [--badge <path>] [--pr-comment <path>] [--sign-key <ed25519.pem>]\n" +

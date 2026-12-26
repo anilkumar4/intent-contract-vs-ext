@@ -13,6 +13,19 @@
   "engines": {
     "vscode": "^1.85.0"
   },
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "Writing Git hooks, MCP configs, and loading custom tree-sitter WASM grammars are restricted in untrusted workspaces.",
+      "restrictedConfigurations": [
+        "intentContract.treeSitterWasmDir"
+      ]
+    },
+    "virtualWorkspaces": {
+      "supported": false,
+      "description": "Intent Contract requires a local Git repository on disk."
+    }
+  },
   "categories": [
     "Testing",
     "Linters",
@@ -248,6 +261,8 @@
         "intentContract.debounce": {
           "type": "number",
           "default": 300,
+          "minimum": 0,
+          "maximum": 60000,
           "description": "Debounce delay in milliseconds before re-checking after file changes."
         },
         "intentContract.autoCheck": {
@@ -285,69 +300,69 @@
     "menus": {
       "view/title": [
         {
+          "command": "intentContract.visualBuilder",
+          "when": "view == intentContractSession",
+          "group": "navigation@1"
+        },
+        {
+          "command": "intentContract.openGuide",
+          "when": "view == intentContractSession",
+          "group": "navigation@2"
+        },
+        {
           "command": "intentContract.openDashboard",
           "when": "view == intentContractFindings",
           "group": "navigation@1"
         },
         {
-          "command": "intentContract.visualizeArchitecture",
+          "command": "intentContract.groupFindings",
           "when": "view == intentContractFindings",
           "group": "navigation@2"
         },
         {
-          "command": "intentContract.visualBuilder",
+          "command": "intentContract.filterFindings",
           "when": "view == intentContractFindings",
           "group": "navigation@3"
         },
         {
-          "command": "intentContract.groupFindings",
-          "when": "view == intentContractFindings",
-          "group": "navigation@4"
-        },
-        {
-          "command": "intentContract.filterFindings",
-          "when": "view == intentContractFindings",
-          "group": "navigation@5"
-        },
-        {
-          "command": "intentContract.openGuide",
-          "when": "view == intentContractFindings",
-          "group": "navigation@6"
+          "command": "intentContract.visualizeArchitecture",
+          "when": "view == intentContractPulse",
+          "group": "navigation@1"
         }
       ],
       "scm/title": [
         {
           "command": "intentContract.scmPreCommitCheck",
-          "when": "scmProvider == git",
+          "when": "scmProvider == git && intentContract.sessionActive",
           "group": "navigation"
         }
       ],
       "editor/context": [
         {
           "command": "intentContract.addSymbolToScope",
-          "when": "editorTextFocus",
+          "when": "editorTextFocus && intentContract.sessionActive",
           "group": "intentContract@1"
         },
         {
           "command": "intentContract.addFileToScope",
-          "when": "editorTextFocus",
+          "when": "editorTextFocus && intentContract.sessionActive",
           "group": "intentContract@2"
         },
         {
           "command": "intentContract.markFileReadOnly",
-          "when": "editorTextFocus",
+          "when": "editorTextFocus && intentContract.sessionActive",
           "group": "intentContract@3"
         }
       ],
       "explorer/context": [
         {
           "command": "intentContract.addFileToScope",
-          "when": "!explorerResourceIsFolder",
+          "when": "!explorerResourceIsFolder && intentContract.sessionActive",
           "group": "intentContract@1"
         },
         {
           "command": "intentContract.markFileReadOnly",
-          "when": "!explorerResourceIsFolder",
+          "when": "!explorerResourceIsFolder && intentContract.sessionActive",
           "group": "intentContract@2"
         }
       ],
@@ -379,6 +394,48 @@
         }
       ]
     },
+    "viewsWelcome": [
+      {
+        "view": "intentContractSession",
+        "contents": "No active Intent Contract session.\n[Start Contract](command:intentContract.start)\n[Visual Contract Builder](command:intentContract.visualBuilder)\n[Create from Preset](command:intentContract.applyPreset)"
+      },
+      {
+        "view": "intentContractFindings",
+        "contents": "Start a contract session to monitor scope, architecture, API, migration, and test-integrity findings.\n[Start Contract](command:intentContract.start)\n[Open Mission Control](command:intentContract.openDashboard)"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "intentContract.check",
+        "key": "ctrl+alt+i c",
+        "mac": "cmd+alt+i c"
+      },
+      {
+        "command": "intentContract.openDashboard",
+        "key": "ctrl+alt+i d",
+        "mac": "cmd+alt+i d"
+      },
+      {
+        "command": "intentContract.revertFile",
+        "key": "ctrl+alt+i r",
+        "mac": "cmd+alt+i r",
+        "when": "intentContract.sessionActive"
+      }
+    ],
+    "problemMatchers": [
+      {
+        "name": "intent-contract",
+        "owner": "intent-contract",
+        "fileLocation": ["relative", "${workspaceFolder}"],
+        "pattern": {
+          "regexp": "^(ERROR|WARNING)\\s+([^:\\s]+):(\\d+)\\s+(.*)$",
+          "severity": 1,
+          "file": 2,
+          "line": 3,
+          "message": 4
+        }
+      }
+    ],
     "snippets": [
       {
         "language": "yaml",
