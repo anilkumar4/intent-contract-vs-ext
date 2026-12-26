@@ -15,6 +15,7 @@ import {
   type PolicyStack
 } from "./merger";
 import { findPackagePolicyCandidates } from "../detectors/monorepo";
+import { resolveExtendsFromDisk, resolveExtendsFromTree } from "./federation";
 import { gitBuffer } from "../git/cli";
 
 export class PolicyParseError extends Error {
@@ -59,13 +60,18 @@ export async function loadEffectiveContractFromTree(
   contractFile: string,
   contractYaml: string
 ): Promise<MergedPolicyResult> {
-  const taskDoc = parsePolicyDocument(contractYaml, contractFile);
+  const rawTaskDoc = parsePolicyDocument(contractYaml, contractFile);
+  const taskExtends = await resolveExtendsFromTree(root, policyTree, contractFile, rawTaskDoc);
+  const taskDoc = foldExtendedDocs(rawTaskDoc, taskExtends);
   const rootTier1 = await readTierFromTree(root, policyTree, TIER1_POLICY_PATHS, contractFile);
+  const extendedRootTier1 = rootTier1
+    ? { path: rootTier1.path, document: foldExtendedDocs(rootTier1.document, await resolveExtendsFromTree(root, policyTree, rootTier1.path, rootTier1.document)) }
+    : undefined;
   const packageCandidates = await findPackagePolicyCandidates(root, contractFile);
   const pkgTier1 = packageCandidates.length > 0
     ? await readTierFromTree(root, policyTree, packageCandidates, contractFile)
     : undefined;
-  const tier1 = resolveEffectiveTier1(rootTier1, pkgTier1);
+  const tier1 = resolveEffectiveTier1(extendedRootTier1, pkgTier1);
   const tier2 = await readTierFromTree(root, policyTree, TIER2_QA_PATHS, contractFile);
   const stack: PolicyStack = {
     ...(tier1 ? { tier1 } : {}),
@@ -80,6 +86,28 @@ export async function loadEffectiveContractFromTree(
     };
   }
   return mergePolicyStack(stack);
+}
+
+function foldExtendedDocs(
+  doc: RawPolicyDocument,
+  extended: Array<{ path: string; document: RawPolicyDocument }>
+): RawPolicyDocument {
+  if (extended.length === 0) return doc;
+  let base: RawPolicyDocument = extended[0].document;
+  for (let i = 1; i < extended.length; i += 1) {
+    const merged = mergePolicyStack({
+      tier1: { path: extended[i - 1].path, document: base },
+      tier3: extended[i]
+    });
+    const { _guards: _ignored, ...clean } = merged.contract;
+    base = { ...clean, tier: base.tier ?? "policy" };
+  }
+  const merged = mergePolicyStack({
+    tier1: { path: extended[extended.length - 1].path, document: base },
+    tier3: { path: doc.name, document: doc }
+  });
+  const { _guards: _ignored, ...clean } = merged.contract;
+  return { ...clean, tier: doc.tier };
 }
 
 function resolveEffectiveTier1(
@@ -137,13 +165,17 @@ async function readTierFromTree(
 
 export async function loadEffectiveContractFromDisk(root: string, contractFilePath: string): Promise<MergedPolicyResult> {
   const relative = path.relative(root, contractFilePath).replace(/\\/g, "/");
-  const taskDoc = parsePolicyDocument(await fs.readFile(contractFilePath, "utf8"), relative);
+  const rawTaskDoc = parsePolicyDocument(await fs.readFile(contractFilePath, "utf8"), relative);
+  const taskDoc = foldExtendedDocs(rawTaskDoc, await resolveExtendsFromDisk(root, relative, rawTaskDoc));
   const rootTier1 = await readTierFromDisk(root, TIER1_POLICY_PATHS, relative);
+  const extendedRootTier1 = rootTier1
+    ? { path: rootTier1.path, document: foldExtendedDocs(rootTier1.document, await resolveExtendsFromDisk(root, rootTier1.path, rootTier1.document)) }
+    : undefined;
   const packageCandidates = await findPackagePolicyCandidates(root, relative);
   const pkgTier1 = packageCandidates.length > 0
     ? await readTierFromDisk(root, packageCandidates, relative)
     : undefined;
-  const tier1 = resolveEffectiveTier1(rootTier1, pkgTier1);
+  const tier1 = resolveEffectiveTier1(extendedRootTier1, pkgTier1);
   const tier2 = await readTierFromDisk(root, TIER2_QA_PATHS, relative);
   if (!tier1 && !tier2) {
     return {

@@ -41,9 +41,17 @@ export async function generateArchitectureFromCode(
 
   const fileGroups = new Map<string, number>();
   const groupForFile = (repoPath: string): string => {
-    const dir = path.posix.dirname(repoPath.replace(/\\/g, "/"));
+    const normalized = repoPath.replace(/\\/g, "/");
+    const dir = path.posix.dirname(normalized);
     if (dir === "." || !dir) return "root";
     const segments = dir.split("/").filter(Boolean);
+    if (
+      options.depth === undefined &&
+      segments.length >= 2 &&
+      (segments[0] === "packages" || segments[0] === "apps" || segments[0] === "services" || segments[0] === "libs")
+    ) {
+      return `${segments[0]}/${segments[1]}`;
+    }
     return segments.slice(0, depth).join("/");
   };
 

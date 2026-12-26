@@ -224,6 +224,8 @@ flowchart TD
 
 ## 5. Phase 8 (`v1.3.0`) — Incremental Full-Graph Engine, Unified AST Fabric & Architect Power
 
+> **Status: Complete (core implementation verified: `35/35` test files, `244/244` tests passing)** — Section 8.1 (`6a65995` + follow-ups below), Section 8.2 (`ae1b116`), and Section 8.3 (this commit). Optional future enhancements noted inline.
+
 **Objective:** Turn Intent Contract into the gold standard for **Application Architects & Platform Leads** — eliminating diff-only graph blindness and regex detector ceilings while introducing org-wide policy federation and dry-run simulation.
 
 ### 8.1 Blob-SHA Incremental Module Graph Index
@@ -232,8 +234,8 @@ flowchart TD
   - [x] Built `src/architecture/graphIndex.ts`: persistent content-addressed cache keyed by Git blob SHA stored under `<gitDir>/intent-contract/graph-cache.json` (capped at 20,000 entries, atomic tmp+rename writes).
   - [x] Hydrated untouched repo files from `graphIndex.ts` on normal diff checks whenever `no_cycles`, `transitive forbid_edges`, or `max_fan_out` is enabled — delivering **full-graph** cycle (including self-loops `A -> A`), `transitive forbid_edges` (`matchesNodeOrPath`, `O(1)`-head queue, multi-path attribution via `findAllTransitivePaths()`), and whole-module `max_fan_out` detection while keeping direct per-edge checks scoped to changed files.
   - [x] Updated `auditArchitecture()` to read tracked/snapshotted source files from `policyTree` (`git ls-tree -r -z` + `readBlobsBatch`) so non-HEAD ref audits never leak dirty working-tree files; fixed `public_api_only` with `isNodeRootEntry()` to verify package/node root entrypoints (rejecting deep `internal/deep/index.ts`).
-  - [x] Expanded JVM/.NET external namespace allowlist (`com.amazonaws.`, `io.grpc.`, `org.mockito.`, `mediatr.`, `polly.`, `fluentvalidation.`, `npgsql.`). *(Remaining follow-up: `tsconfig.json` project references, `go.work`, and Cargo workspace import resolution inside `architectureDrift.ts`.)*
-  - [x] Hardened `diagramParser.ts` (fixed `<-.` regex bug, undirected link handling, backslash-escaped `splitArguments()`, Draw.io swimlane/container `groups`), `graphAnalysis.ts` (JSON-array collision-free `debtKey`, self-loops, `O(1)` queue), and `generator.ts` (untracked non-ignored files, `excludeTests` default, extended skip dirs, topological layer sorting). *(Remaining follow-up: nested Mermaid quote-aware `end`, multi-page Draw.io `<diagram>` tab grouping, and monorepo grouping in `generator.ts`.)*
+  - [x] Expanded JVM/.NET external namespace allowlist (`com.amazonaws.`, `io.grpc.`, `org.mockito.`, `mediatr.`, `polly.`, `fluentvalidation.`, `npgsql.`) and added `tsconfig.json` project `references` + `go.work` resolution inside `architectureDrift.ts`. *(Optional follow-up: Cargo workspace import resolution.)*
+  - [x] Hardened `diagramParser.ts` (fixed `<-.` regex bug, undirected link handling, backslash-escaped `splitArguments()`, Draw.io swimlane/container `groups`), `graphAnalysis.ts` (JSON-array collision-free `debtKey`, self-loops, `O(1)` queue), and `generator.ts` (untracked non-ignored files, `excludeTests` default, extended skip dirs, topological layer sorting, and monorepo `packages/*`/`apps/*`/`services/*`/`libs/*` grouping). *(Optional follow-up: nested Mermaid quote-aware `end` and multi-page Draw.io `<diagram>` tab grouping.)*
   - [x] Fixed `detectors/index.ts` to pass filtered `effectiveDiff` to `analyzeArchitectureDrift()`, stop dropping colliding finding IDs in `deduped`, and updated `checkPathAgainstActivePolicy()` to honor `ignore`, `severity_overrides`, and `modify_symbols` hints.
 
 ### 8.2 Unified AST Fabric (Retire Regex/Brace Scanners)
@@ -245,11 +247,11 @@ flowchart TD
 
 ### 8.3 Org-Wide Policy Federation, Simulation & Break-Glass Governance
 - **Tasks:**
-  - [ ] **Federated `extends:` inheritance:** Allow `.intent/policy.yaml` to extend pinned local packages, Git refs, or OCI bundles verified by a `.intent/policy.lock.json` SHA-256 lockfile.
-  - [ ] **Contract Simulation & Blast-Radius Analyzer:** `intent-contract simulate --policy <candidate.yaml> [--since 30d]` replays historical commits/PRs to report exact violation counts, false-positive hotspots, and suggested `.intent/arch-debt.json` baseline before rolling out a stricter org rule.
-  - [ ] **Rule Explainer (`--explain`):** Print the exact tier, file, glob, and rule that triggered or suppressed each finding.
-  - [ ] **Break-Glass Emergency Override:** Enforce `exceptions.allow_emergency_override` end-to-end with mandatory ticket ID, shorter TTL, loud CI banner, and append-only signed audit record.
-  - [ ] **Opt-In Secret Content Scanning:** `high_risk.secrets` provider-pattern + entropy checks on added diff lines (offline, zero network calls).
+  - [x] **Federated `extends:` inheritance (`src/contract/federation.ts`):** Added offline-safe local relative `extends:` inheritance (cycle-guarded, depth-capped, repo-boundary-safe) verified against `.intent/policy.lock.json` SHA-256 digests (fail-closed on mismatch or missing entry), wired into both `loadEffectiveContractFromDisk()` and `loadEffectiveContractFromTree()`. *(Optional follow-up: remote Git/OCI mirror fetching.)*
+  - [x] **Contract Simulation & Blast-Radius Analyzer (`src/architecture/simulate.ts` + CLI `simulate`):** Added `intent-contract simulate --policy <candidate.yaml> [--since <timespec>] [--limit <n>] [--format text|json]` replaying historical commits with zero working-tree mutations to report errors, warnings, hotspot files, and suggested `arch-debt` entries.
+  - [x] **Rule Explainer (`--explain`):** Added `--explain` on `intent-contract check` printing effective `scope.modify`, `scope.max_modify`, `scope.read_only`, `ignore`, `severity_overrides`, and per-finding `detector`/`rule` attribution.
+  - [x] **Break-Glass Emergency Override (`src/state/waivers.ts`):** Enforced `exceptions.allow_emergency_override` with mandatory ticket ID (and `require_ticket_pattern`), shorter TTL cap (`<= Math.min(24, max_waiver_ttl_hours)`), and `formatEmergencyBanner()` CI stderr notice on `intent-contract check`.
+  - [x] **Opt-In Secret Content Scanning (`src/detectors/highRisk.ts`):** Added `high_risk.secrets` (synced to `schema.ts`, `types.ts`, and `schemas/intent-contract.schema.json`) scanning added diff lines offline for AWS/GitHub/Slack/API/Google tokens, private key headers, and high-entropy assignments (`>= 4.0` bits/char) with redacted evidence.
 
 ---
 

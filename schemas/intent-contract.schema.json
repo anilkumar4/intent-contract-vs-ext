@@ -17,6 +17,11 @@
       "enum": ["policy", "qa", "task"],
       "description": "Policy tier: policy (Tier 1 architect), qa (Tier 2 tester/QA), or task (Tier 3 developer)."
     },
+    "extends": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "description": "Optional list of local relative policy YAML files to extend monotonically (verified against .intent/policy.lock.json when present)."
+    },
     "name": {
       "type": "string",
       "minLength": 1,
@@ -174,6 +179,10 @@
           "items": { "type": "string", "minLength": 1 },
           "default": [],
           "description": "Glob patterns excluded from built-in high-risk classification."
+        },
+        "secrets": {
+          "type": "boolean",
+          "description": "Opt-in offline secret content scanning (provider token patterns + high-entropy literal detection) on added diff lines."
         }
       }
     },

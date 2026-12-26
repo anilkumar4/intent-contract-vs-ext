@@ -77,6 +77,7 @@ export const exceptionsPolicySchema = z.object({
 export const contractSchema = z.object({
   schema_version: z.union([z.literal(1), z.literal(2)]).optional(),
   tier: z.enum(["policy", "qa", "task"]).optional(),
+  extends: z.array(z.string().trim().min(1)).optional(),
   name: z.string().trim().min(1),
   intent: z.string().trim().min(1).optional(),
   scope: z.object({
@@ -91,7 +92,8 @@ export const contractSchema = z.object({
   high_risk: z.object({
     packs: z.array(z.enum(HIGH_RISK_PACKS)).optional(),
     include: z.array(z.string().trim().min(1)).default([]),
-    exclude: z.array(z.string().trim().min(1)).default([])
+    exclude: z.array(z.string().trim().min(1)).default([]),
+    secrets: z.boolean().optional()
   }).strict().optional(),
   exceptions: exceptionsPolicySchema.optional(),
   forbid: z.array(z.enum(FORBID_RULES)).default([]),

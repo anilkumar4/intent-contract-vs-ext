@@ -1016,14 +1016,50 @@ async function loadCompilerOptions(root: string, api: typeof import("typescript"
       readDirectory: (dir) => virtualFs.readDirectory(dir)
     }
     : api.sys;
-  return api.parseJsonConfigFileContent(read.config, host, path.dirname(file)).options;
+  const parsed = api.parseJsonConfigFileContent(read.config, host, path.dirname(file));
+  const mergedOptions: ts.CompilerOptions = { ...parsed.options };
+  const references = Array.isArray((read.config as { references?: unknown }).references)
+    ? (read.config as { references: Array<{ path?: string }> }).references
+    : [];
+  if (references.length > 0) {
+    const mergedPaths: Record<string, string[]> = { ...(mergedOptions.paths ?? {}) };
+    for (const ref of references) {
+      if (!ref?.path) continue;
+      const refBase = path.resolve(path.dirname(file), ref.path);
+      const refConfig = refBase.endsWith(".json") ? refBase : path.join(refBase, "tsconfig.json");
+      if (!fileExists(refConfig)) continue;
+      const refRead = api.readConfigFile(refConfig, readFile);
+      if (refRead.error) continue;
+      const refParsed = api.parseJsonConfigFileContent(refRead.config, host, path.dirname(refConfig));
+      for (const [alias, targets] of Object.entries(refParsed.options.paths ?? {})) {
+        if (!mergedPaths[alias]) {
+          const refDir = path.relative(path.dirname(file), refParsed.options.baseUrl ?? path.dirname(refConfig)).replace(/\\/g, "/");
+          mergedPaths[alias] = targets.map((t) => (refDir && refDir !== "." ? path.posix.join(refDir, t) : t));
+        }
+      }
+    }
+    if (Object.keys(mergedPaths).length > 0) {
+      mergedOptions.paths = mergedPaths;
+      mergedOptions.baseUrl ??= path.dirname(file);
+    }
+  }
+  return mergedOptions;
 }
 
 async function loadGoModule(root: string, virtualFs?: VirtualTreeFs): Promise<string | undefined> {
-  const goMod = virtualFs
-    ? (virtualFs.readTextSync(path.join(root, "go.mod")) ?? "")
-    : await fs.readFile(path.join(root, "go.mod"), "utf8").catch(() => "");
-  return /^\s*module\s+([^\s]+)\s*$/m.exec(goMod)?.[1];
+  const readLocal = async (rel: string): Promise<string> =>
+    virtualFs
+      ? (virtualFs.readTextSync(path.join(root, rel)) ?? "")
+      : fs.readFile(path.join(root, rel), "utf8").catch(() => "");
+  const goMod = await readLocal("go.mod");
+  const rootMod = /^\s*module\s+([^\s]+)\s*$/m.exec(goMod)?.[1];
+  if (rootMod) return rootMod;
+  const goWork = await readLocal("go.work");
+  if (!goWork) return undefined;
+  const firstUse = /^\s*(?:use\s+)?(\.\/[^\s)]+)\s*$/m.exec(goWork)?.[1];
+  if (!firstUse) return undefined;
+  const subGoMod = await readLocal(path.posix.join(firstUse.replace(/^\.\//, ""), "go.mod"));
+  return /^\s*module\s+([^\s]+)\s*$/m.exec(subGoMod)?.[1];
 }
 
 function safeDiagramPath(reference: string): string | undefined {

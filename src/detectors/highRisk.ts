@@ -5,23 +5,87 @@ import { makeFinding } from "./finding";
 import { isLockfile } from "./dependencies";
 import { changedLine, diffEvidence } from "./diffEvidence";
 
+const SECRET_PATTERNS: Array<{ label: string; regex: RegExp }> = [
+  { label: "AWS access key", regex: /\b(AKIA[0-9A-Z]{16})\b/ },
+  { label: "GitHub token", regex: /\b(gh[pousr]_[A-Za-z0-9_]{36,})\b/ },
+  { label: "Slack token", regex: /\b(xox[baprs]-[A-Za-z0-9-]{10,})\b/ },
+  { label: "API secret key", regex: /\b(sk-[A-Za-z0-9_-]{20,})\b/ },
+  { label: "Google API key", regex: /\b(AIza[0-9A-Za-z_-]{35})\b/ },
+  { label: "Private key block", regex: /(-----BEGIN (?:RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY-----)/ }
+];
+
+const HIGH_ENTROPY_ASSIGN_RE = /\b(?:api_?key|secret|password|passwd|auth_?token|access_?token|client_?secret)\b\s*[:=]\s*["']([A-Za-z0-9+/=_-]{24,})["']/i;
+
+function shannonEntropy(value: string): number {
+  const counts = new Map<string, number>();
+  for (const ch of value) counts.set(ch, (counts.get(ch) ?? 0) + 1);
+  let entropy = 0;
+  for (const count of counts.values()) {
+    const p = count / value.length;
+    entropy -= p * Math.log2(p);
+  }
+  return entropy;
+}
+
+function redactSecret(secret: string): string {
+  if (secret.length <= 8) return "****";
+  return `${secret.slice(0, 4)}****${secret.slice(-4)}`;
+}
+
 export function detectHighRiskFiles(changes: FileChange[], contract: Contract): Finding[] {
-  if (!contract.forbid.includes("high_risk_files")) return [];
+  const scanSecrets = Boolean(contract.high_risk?.secrets);
+  const checkFiles = contract.forbid.includes("high_risk_files");
+  if (!checkFiles && !scanSecrets) return [];
   const findings: Finding[] = [];
   for (const change of changes) {
-    const paths = change.status === "R"
-      ? [change.oldFile, change.newFile].filter((value): value is string => Boolean(value))
-      : [change.file];
-    for (const file of new Set(paths)) {
-      const rule = highRiskRule(file, contract);
-      if (!rule) continue;
-      findings.push(makeFinding(
-        "high_risk_files", file, rule, diffEvidence(change), "error",
-        `High-risk file changed: ${file}`,
-        changedLine(change),
-        "Review this high-risk change with the contract owner and restore the baseline unless the change was explicitly approved.",
-        file
-      ));
+    if (checkFiles) {
+      const paths = change.status === "R"
+        ? [change.oldFile, change.newFile].filter((value): value is string => Boolean(value))
+        : [change.file];
+      for (const file of new Set(paths)) {
+        const rule = highRiskRule(file, contract);
+        if (!rule) continue;
+        findings.push(makeFinding(
+          "high_risk_files", file, rule, diffEvidence(change), "error",
+          `High-risk file changed: ${file}`,
+          changedLine(change),
+          "Review this high-risk change with the contract owner and restore the baseline unless the change was explicitly approved.",
+          file
+        ));
+      }
+    }
+    if (scanSecrets && change.status !== "D") {
+      const file = (change.newFile ?? change.file).replace(/\\/g, "/");
+      for (const added of change.additions) {
+        const lineText = added.text;
+        let matched = false;
+        for (const pat of SECRET_PATTERNS) {
+          const hit = pat.regex.exec(lineText);
+          if (!hit) continue;
+          const redacted = redactSecret(hit[1]);
+          findings.push(makeFinding(
+            "high_risk_files", file, "secret_leak", redacted, "error",
+            `Potential secret detected (${pat.label}: ${redacted}) in ${file}.`,
+            added.newLine ?? 1,
+            "Remove the hardcoded secret immediately, rotate it if committed, and load it from an environment variable or secret manager.",
+            `secret:${file}:${added.newLine ?? 1}:${pat.label}`
+          ));
+          matched = true;
+          break;
+        }
+        if (matched) continue;
+        const assign = HIGH_ENTROPY_ASSIGN_RE.exec(lineText);
+        if (assign && shannonEntropy(assign[1]) >= 4.0) {
+          const redacted = redactSecret(assign[1]);
+          findings.push(makeFinding(
+            "high_risk_files", file, "secret_leak", redacted, "error",
+            `High-entropy secret assignment detected (${redacted}) in ${file}.`,
+            added.newLine ?? 1,
+            "Move the secret out of source control into a secret manager or environment variable.",
+            `secret:${file}:${added.newLine ?? 1}:entropy`
+          ));
+        }
+      }
     }
   }
   return findings;

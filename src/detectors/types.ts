@@ -98,6 +98,7 @@ export interface PolicyGuards {
 export interface Contract {
   schema_version?: 1 | 2;
   tier?: "policy" | "qa" | "task";
+  extends?: string[];
   name: string;
   intent: string;
   scope: {
@@ -113,6 +114,7 @@ export interface Contract {
     packs?: HighRiskPack[];
     include?: string[];
     exclude?: string[];
+    secrets?: boolean;
   };
   exceptions?: ExceptionsPolicy;
   forbid: Array<

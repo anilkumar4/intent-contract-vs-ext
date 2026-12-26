@@ -12,12 +12,13 @@ import {
   policyTreeHash
 } from "../runtime/contracts";
 import { listCheckpoints, rollbackToCheckpoint, saveCheckpoint } from "../git/checkpoints";
+import { simulatePolicy } from "../architecture/simulate";
 import { compareTestReports, parseTestReportFile } from "../qa/reportDelta";
 import { runPolicyTestFile } from "../qa/policyTest";
 import { createWorkingTreeSnapshot } from "../git/snapshot";
 import { diffTrees } from "../git/diff";
 import { detectFindingsForWorkspace } from "../detectors";
-import { filterActiveFindings, readCodeownersEntries, readWaiversForContract } from "../state/waivers";
+import { filterActiveFindings, formatEmergencyBanner, readCodeownersEntries, readWaiversForContract } from "../state/waivers";
 import { readSession } from "../state/session";
 import { generateComplianceReport } from "../state/report";
 import { verifySignedReceiptFile, writeSignedReceipt } from "../state/signedReceipt";
@@ -35,6 +36,7 @@ interface CheckOptions {
   format: OutputFormat;
   index?: boolean;
   revision?: string;
+  explain?: boolean;
 }
 
 export async function runCli(argv: string[], workingDirectory = process.cwd()): Promise<number> {
@@ -66,7 +68,24 @@ export async function runCli(argv: string[], workingDirectory = process.cwd()): 
     if (command === "check") {
       const options = parseCheckOptions(filtered.slice(1));
       const result = await engine.check(root, options);
+      const emergencyBanner = formatEmergencyBanner([...result.waivers.values()]);
+      if (emergencyBanner && options.format === "text") {
+        process.stderr.write(`${emergencyBanner}\n`);
+      }
       writeCheckResult(result.findings, result.errorCount, result.warningCount, result.passed, options.format);
+      if (options.explain && options.format === "text") {
+        process.stdout.write(`\nRule Explanation (contract: ${result.contract.name}):\n`);
+        process.stdout.write(`  scope.modify: ${result.contract.scope.modify.join(", ")}\n`);
+        if (result.contract.scope.max_modify?.length) process.stdout.write(`  scope.max_modify: ${result.contract.scope.max_modify.join(", ")}\n`);
+        if (result.contract.scope.read_only.length) process.stdout.write(`  scope.read_only: ${result.contract.scope.read_only.join(", ")}\n`);
+        if (result.contract.ignore?.length) process.stdout.write(`  ignore: ${result.contract.ignore.join(", ")}\n`);
+        if (result.contract.severity_overrides && Object.keys(result.contract.severity_overrides).length > 0) {
+          process.stdout.write(`  severity_overrides: ${JSON.stringify(result.contract.severity_overrides)}\n`);
+        }
+        for (const f of result.findings) {
+          process.stdout.write(`  - [${f.severity}] ${f.file}:${f.line ?? 1} detector=${f.detector} rule=${f.rule ?? "default"}\n`);
+        }
+      }
       if (process.env.INTENT_CONTRACT_HISTORY === "1") {
         await appendHistoryEntry(root, {
           timestamp: new Date().toISOString(),
@@ -354,6 +373,30 @@ export async function runCli(argv: string[], workingDirectory = process.cwd()): 
       }
       throw new Error("Usage: intent-contract hook install");
     }
+    if (command === "simulate") {
+      const policyIdx = filtered.indexOf("--policy");
+      const policyPath = policyIdx >= 0 ? requireValue(filtered, policyIdx + 1, "--policy") : ".intent/policy.yaml";
+      const sinceIdx = filtered.indexOf("--since");
+      const since = sinceIdx >= 0 ? requireValue(filtered, sinceIdx + 1, "--since") : undefined;
+      const limitIdx = filtered.indexOf("--limit");
+      const maxCommits = limitIdx >= 0 ? Number.parseInt(requireValue(filtered, limitIdx + 1, "--limit"), 10) : 20;
+      const formatIdx = filtered.indexOf("--format");
+      const fmt = formatIdx >= 0 ? requireValue(filtered, formatIdx + 1, "--format") : "text";
+      const result = await simulatePolicy(root, policyPath, { since, maxCommits: Number.isFinite(maxCommits) ? maxCommits : 20 });
+      if (fmt === "json") {
+        process.stdout.write(JSON.stringify(result, null, 2) + "\n");
+      } else {
+        process.stdout.write(
+          `Simulation (${result.policyPath}): analyzed ${result.commitsAnalyzed} commit(s), ` +
+          `${result.totalErrors} error(s), ${result.totalWarnings} warning(s), ` +
+          `${result.suggestedDebt.length} suggested arch-debt entry(ies).\n`
+        );
+        for (const spot of result.hotspots.slice(0, 5)) {
+          process.stdout.write(`  hotspot: ${spot.file} (${spot.findings})\n`);
+        }
+      }
+      return 0;
+    }
     if (command === "guide") {
       process.stdout.write(
         "Intent Contract Vibe Coding Guide:\n\n" +
@@ -385,6 +428,7 @@ function parseCheckOptions(args: string[]): CheckOptions {
     else if (arg === "--contract") options.contractPath = requireValue(args, ++index, "--contract");
     else if (arg === "--index") options.index = true;
     else if (arg === "--revision") options.revision = requireValue(args, ++index, "--revision");
+    else if (arg === "--explain") options.explain = true;
     else if (arg === "--format") {
       const value = requireValue(args, ++index, "--format");
       if (value !== "text" && value !== "json" && value !== "github" && value !== "sarif") {
@@ -547,7 +591,8 @@ function writeUsage(): void {
   process.stdout.write(
     "Intent Contract CLI\n\n" +
     "  intent-contract start <contract-name> [--force]\n" +
-    "  intent-contract check [--base <git-ref>] [--contract <path>] [--format text|json|github|sarif] [--index | --revision <commit>]\n" +
+    "  intent-contract check [--base <git-ref>] [--contract <path>] [--format text|json|github|sarif] [--index | --revision <commit>] [--explain]\n" +
+    "  intent-contract simulate [--policy <path>] [--since <timespec>] [--limit <n>] [--format text|json]\n" +
     "  intent-contract audit [--policy <path>] [--save-baseline <path>] [--format text|json|sarif]\n" +
     "  intent-contract arch init [--format mermaid|drawio] [--depth <n>] [--output <path>]\n" +
     "  intent-contract report [--output <path>] [--badge <path>] [--pr-comment <path>] [--sign-key <ed25519.pem>]\n" +

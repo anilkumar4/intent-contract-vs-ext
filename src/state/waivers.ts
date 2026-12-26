@@ -13,6 +13,14 @@ export interface Waiver {
   approver?: string;
   rule?: string;
   source?: "local" | "pr_yaml";
+  emergency?: boolean;
+}
+
+export function formatEmergencyBanner(waivers: Waiver[]): string | undefined {
+  const emergency = waivers.filter((w) => w.emergency);
+  if (emergency.length === 0) return undefined;
+  const tickets = emergency.map((w) => w.ticket ?? "missing-ticket").join(", ");
+  return `[BREAK-GLASS EMERGENCY OVERRIDE ACTIVE] ${emergency.length} emergency waiver(s) applied (tickets: ${tickets}). Review and rotate immediately.`;
 }
 
 export interface CodeownerRule {
@@ -42,7 +50,41 @@ export function validateWaiverAgainstPolicy(
   now = Date.now()
 ): WaiverPolicyCheck {
   const exceptions = contract?.exceptions;
-  if (!exceptions) return { allowed: true };
+  if (!exceptions) {
+    if (waiver.emergency) {
+      return { allowed: false, reason: "Emergency break-glass overrides require exceptions.allow_emergency_override: true." };
+    }
+    return { allowed: true };
+  }
+
+  if (waiver.emergency) {
+    if (!exceptions.allow_emergency_override) {
+      return { allowed: false, reason: "Policy disables break-glass emergency overrides (allow_emergency_override is false)." };
+    }
+    if (!waiver.ticket || !waiver.ticket.trim()) {
+      return { allowed: false, reason: "Break-glass emergency override requires a mandatory ticket ID." };
+    }
+    if (!waiver.expires_at) {
+      return { allowed: false, reason: "Break-glass emergency override requires an explicit short expires_at TTL." };
+    }
+    const expiryMs = Date.parse(waiver.expires_at);
+    const maxEmergencyHours = Math.min(24, exceptions.max_waiver_ttl_hours ?? 24);
+    if (Number.isNaN(expiryMs) || expiryMs - now > maxEmergencyHours * 3600_000) {
+      return { allowed: false, reason: `Break-glass emergency override TTL cannot exceed ${maxEmergencyHours} hour(s).` };
+    }
+    if (exceptions.require_ticket_pattern) {
+      let pattern: RegExp;
+      try {
+        pattern = new RegExp(exceptions.require_ticket_pattern);
+      } catch {
+        return { allowed: false, reason: "Policy require_ticket_pattern is an invalid regex (fail-closed)." };
+      }
+      if (!pattern.test(waiver.ticket.trim())) {
+        return { allowed: false, reason: `Emergency ticket "${waiver.ticket}" does not match ${exceptions.require_ticket_pattern}.` };
+      }
+    }
+    return { allowed: true };
+  }
 
   const ruleKeys = [finding.rule, waiver.rule, finding.detector].filter((v): v is string => Boolean(v));
   const nonWaivable = new Set(exceptions.non_waivable_rules ?? []);
