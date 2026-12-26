@@ -1,8 +1,13 @@
 import path from "node:path";
 import picomatch from "picomatch";
+import { MultiLangStructuralAdapter, multiLangForFile } from "../ast/multiLangAdapter";
 import type { FileChange, Finding } from "./types";
 import type { Contract } from "./types";
 import { makeFinding } from "./finding";
+import { matchesPatterns } from "./scope";
+
+const multiLangAdapter = new MultiLangStructuralAdapter();
+const SUPPORTED_SYMBOL_FILE_RE = /\.(?:js|jsx|mjs|cjs|ts|tsx|mts|cts|py|go|java|kt|cs|rs)$/i;
 
 interface SymbolRange {
   name: string;
@@ -18,8 +23,9 @@ export function detectSymbolScope(changes: FileChange[], contract: Contract): Fi
 
   for (const change of changes) {
     const file = (change.newFile ?? change.file).replace(/\\/g, "/");
-    if (!/\.(?:js|jsx|ts|tsx|py)$/i.test(file)) continue;
-    const inModifyScope = matchesAny(file, contract.scope.modify);
+    if (!SUPPORTED_SYMBOL_FILE_RE.test(file)) continue;
+    // Reuse scope.ts matchesPatterns so `!negation` globs behave consistently everywhere.
+    const inModifyScope = matchesPatterns(file, contract.scope.modify);
     if (!inModifyScope && readOnlySymbols.size === 0) continue;
 
     const touched = new Map<string, { line: number; evidence: string }>();
@@ -135,21 +141,33 @@ function collectHunkSymbols(
 }
 
 function findSymbols(source: string, file: string): SymbolRange[] {
-  const masked = maskCommentsAndStrings(source, file.endsWith(".py") ? "python" : "js");
+  const multiLang = multiLangForFile(file);
+  if (multiLang && multiLang !== "python") {
+    return multiLangAdapter.extractSymbols(source, file).flatMap((sym) => {
+      const entries: SymbolRange[] = [{ name: sym.name, startLine: sym.startLine, endLine: sym.endLine }];
+      if (sym.qualifiedName && sym.qualifiedName !== sym.name) {
+        entries.push({ name: sym.qualifiedName, startLine: sym.startLine, endLine: sym.endLine });
+      }
+      return entries;
+    });
+  }
+  const masked = maskCommentsAndStrings(source, multiLang === "python" ? "python" : "js");
   const ranges: SymbolRange[] = [];
-  if (file.endsWith(".py")) {
+  if (multiLang === "python") {
+    const maskedLines = masked.split(/\r?\n/);
     const lines = source.split(/\r?\n/);
     let current: { name: string; indent: number; startLine: number } | undefined;
     let currentClass: { name: string; indent: number } | undefined;
     for (let index = 0; index < lines.length; index += 1) {
-      const classMatch = /^(\s*)class\s+([A-Za-z_]\w*)/.exec(lines[index]);
+      const probe = maskedLines[index] ?? "";
+      const classMatch = /^(\s*)class\s+([A-Za-z_]\w*)/.exec(probe);
       if (classMatch) {
         currentClass = { name: classMatch[2], indent: classMatch[1].length };
-      } else if (currentClass && lines[index].trim() && (/^\s*/.exec(lines[index])?.[0].length ?? 0) <= currentClass.indent) {
+      } else if (currentClass && probe.trim() && (/^\s*/.exec(probe)?.[0].length ?? 0) <= currentClass.indent) {
         currentClass = undefined;
       }
 
-      const match = /^(\s*)(?:async\s+)?def\s+([A-Za-z_]\w*)\s*\(/.exec(lines[index]);
+      const match = /^(\s*)(?:async\s+)?def\s+([A-Za-z_]\w*)\s*\(/.exec(probe);
       if (match) {
         if (current) ranges.push({ ...current, endLine: index });
         const fnName = match[2];
@@ -158,7 +176,7 @@ function findSymbols(source: string, file: string): SymbolRange[] {
         if (currentClass) {
           ranges.push({ name: fnName, startLine: index + 1, endLine: index + 1 });
         }
-      } else if (current && lines[index].trim() && !/^\s*#/.test(lines[index]) && (/^\s*/.exec(lines[index])?.[0].length ?? 0) <= current.indent) {
+      } else if (current && probe.trim() && !/^\s*#/.test(probe) && (/^\s*/.exec(probe)?.[0].length ?? 0) <= current.indent) {
         ranges.push({ ...current, endLine: index });
         current = undefined;
       }
@@ -199,9 +217,17 @@ function findSymbols(source: string, file: string): SymbolRange[] {
 
   const arrowPattern = /\b(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::\s*[^=\n]+)?\s*=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*(?::\s*[^=]+?)?\s*=>/g;
   for (let match = arrowPattern.exec(masked); match; match = arrowPattern.exec(masked)) {
-    const arrowEnd = match.index + match[0].length;
-    const bodyOpen = masked[arrowEnd] === "{" ? arrowEnd : -1;
-    const bodyClose = bodyOpen < 0 ? expressionEnd(masked, arrowEnd) : matchingChar(masked, bodyOpen, "{", "}");
+    let bodyStart = match.index + match[0].length;
+    while (bodyStart < masked.length && /\s/.test(masked[bodyStart])) bodyStart += 1;
+    let bodyClose = -1;
+    if (masked[bodyStart] === "{") {
+      bodyClose = matchingChar(masked, bodyStart, "{", "}");
+    } else if (masked[bodyStart] === "(") {
+      // Handle concise arrow object returns like `const fn = (x) => ({ a: x });`
+      bodyClose = matchingChar(masked, bodyStart, "(", ")");
+    } else {
+      bodyClose = expressionEnd(masked, bodyStart);
+    }
     if (bodyClose >= 0) ranges.push({ name: match[1], startLine: lineAt(source, match.index), endLine: lineAt(source, bodyClose) });
   }
 
@@ -243,6 +269,7 @@ function braceDepthAt(source: string, targetIndex: number): number {
 function maskCommentsAndStrings(source: string, language: "js" | "python"): string {
   const chars = source.split("");
   let quote = "";
+  let tripleQuote = "";
   let escaped = false;
   let lineComment = false;
   let blockComment = false;
@@ -261,11 +288,27 @@ function maskCommentsAndStrings(source: string, language: "js" | "python"): stri
       } else if (char !== "\n") chars[index] = " ";
       continue;
     }
+    if (tripleQuote) {
+      if (chars[index] === tripleQuote[0] && chars[index + 1] === tripleQuote[0] && chars[index + 2] === tripleQuote[0]) {
+        chars[index] = chars[index + 1] = chars[index + 2] = " ";
+        index += 2;
+        tripleQuote = "";
+      } else if (char !== "\n") {
+        chars[index] = " ";
+      }
+      continue;
+    }
     if (quote) {
       if (char !== "\n") chars[index] = " ";
       if (escaped) escaped = false;
       else if (char === "\\") escaped = true;
       else if (char === quote) quote = "";
+      continue;
+    }
+    if (language === "python" && (char === '"' || char === "'") && chars[index + 1] === char && chars[index + 2] === char) {
+      tripleQuote = char.repeat(3);
+      chars[index] = chars[index + 1] = chars[index + 2] = " ";
+      index += 2;
       continue;
     }
     if (char === "'" || char === '"' || (language === "js" && char === "`")) {
@@ -306,8 +349,4 @@ function lineAt(source: string, index: number): number {
   let line = 1;
   for (let cursor = 0; cursor < index; cursor += 1) if (source[cursor] === "\n") line += 1;
   return line;
-}
-
-function matchesAny(file: string, patterns: string[]): boolean {
-  return patterns.some((pattern) => picomatch.isMatch(file, pattern.replace(/\\/g, "/"), { dot: true }));
 }

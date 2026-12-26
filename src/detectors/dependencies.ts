@@ -89,7 +89,7 @@ export function detectDependencies(changes: FileChange[], contract: Contract): F
     }
   }
 
-  if (forbidAll || policy?.mode === "allowlist") {
+  if (forbidAll || policy?.mode === "allowlist" || policy?.mode === "policy") {
     for (const change of changes) {
       for (const lockfile of changePaths(change).filter(isLockfile)) {
         const manifest = correspondingManifest(lockfile);
@@ -115,7 +115,87 @@ export function detectDependencies(changes: FileChange[], contract: Contract): F
 }
 
 /**
- * Offline license check inspecting locally installed node_modules/<pkg>/package.json when available.
+ * Evaluates a simple SPDX license expression offline (`OR`, `AND`, parentheses).
+ * Returns true if the expression is denied under `deniedSet`.
+ */
+export function isSpdxExpressionDenied(expression: string, deniedSet: Set<string>): boolean {
+  const cleaned = expression.trim().replace(/^\((.*)\)$/, "$1").trim();
+  if (!cleaned) return false;
+  const tokens = cleaned.match(/\(|\)|\bAND\b|\bOR\b|[^\s()]+/gi) ?? [];
+  let pos = 0;
+  const parseOr = (): boolean => {
+    let left = parseAnd();
+    while (tokens[pos]?.toUpperCase() === "OR") {
+      pos += 1;
+      const right = parseAnd();
+      // OR is only denied if ALL alternatives are denied.
+      left = left && right;
+    }
+    return left;
+  };
+  const parseAnd = (): boolean => {
+    let left = parsePrimary();
+    while (tokens[pos]?.toUpperCase() === "AND") {
+      pos += 1;
+      const right = parsePrimary();
+      // AND is denied if ANY required license is denied.
+      left = left || right;
+    }
+    return left;
+  };
+  const parsePrimary = (): boolean => {
+    const tok = tokens[pos];
+    if (!tok) return false;
+    if (tok === "(") {
+      pos += 1;
+      const val = parseOr();
+      if (tokens[pos] === ")") pos += 1;
+      return val;
+    }
+    pos += 1;
+    return deniedSet.has(tok.toUpperCase());
+  };
+  return parseOr();
+}
+
+async function resolveInstalledPackageManifest(root: string, manifestFile: string, pkg: string): Promise<string | undefined> {
+  const pkgDir = path.posix.dirname(manifestFile);
+  const candidates = [
+    path.join(root, pkgDir, "node_modules", pkg, "package.json"),
+    path.join(root, "node_modules", pkg, "package.json")
+  ];
+  for (const candidate of candidates) {
+    try {
+      await fs.access(candidate);
+      return candidate;
+    } catch {
+      continue;
+    }
+  }
+  // Inspect pnpm virtual store layout (`node_modules/.pnpm/<pkg>@*/node_modules/<pkg>/package.json`).
+  const pnpmDir = path.join(root, "node_modules", ".pnpm");
+  const safePrefix = `${pkg.replace(/\//g, "+")}@`;
+  try {
+    const entries = await fs.readdir(pnpmDir);
+    for (const entry of entries) {
+      if (!entry.startsWith(safePrefix)) continue;
+      const candidate = path.join(pnpmDir, entry, "node_modules", pkg, "package.json");
+      try {
+        await fs.access(candidate);
+        return candidate;
+      } catch {
+        continue;
+      }
+    }
+  } catch {
+    // No .pnpm directory present.
+  }
+  return undefined;
+}
+
+/**
+ * Offline license check inspecting workspace/root node_modules and pnpm virtual store
+ * with SPDX expression evaluation.
  */
 export async function detectDeniedLicenses(root: string, changes: FileChange[], contract: Contract): Promise<Finding[]> {
   const denied = contract.dependencies?.denied_licenses ?? [];
@@ -130,7 +210,8 @@ export async function detectDeniedLicenses(root: string, changes: FileChange[], 
     const after = extractDependencies(afterPath, change.afterContent, new Set());
     for (const [pkg] of after) {
       if (pkg.endsWith(" script") || before.has(pkg)) continue;
-      const manifestPath = path.join(root, "node_modules", pkg, "package.json");
+      const manifestPath = await resolveInstalledPackageManifest(root, afterPath, pkg);
+      if (!manifestPath) continue;
       try {
         const pkgJson = JSON.parse(await fs.readFile(manifestPath, "utf8")) as { license?: string | { type?: string } };
         const license = typeof pkgJson.license === "string"
@@ -138,7 +219,7 @@ export async function detectDeniedLicenses(root: string, changes: FileChange[], 
           : typeof pkgJson.license?.type === "string"
             ? pkgJson.license.type
             : undefined;
-        if (license && deniedSet.has(license.toUpperCase())) {
+        if (license && isSpdxExpressionDenied(license, deniedSet)) {
           findings.push(makeFinding(
             "dependencies", afterPath, "denied_license", `${pkg} (${license})`, "error",
             `Denied license "${license}" detected for dependency "${pkg}".`,
@@ -148,7 +229,7 @@ export async function detectDeniedLicenses(root: string, changes: FileChange[], 
           ));
         }
       } catch {
-        // Offline / package not installed locally — skip cleanly without network calls.
+        // Offline / unreadable manifest — skip cleanly without network calls.
       }
     }
   }
@@ -169,7 +250,7 @@ function isManifest(file: string): boolean {
   return name === "package.json" || name === "pyproject.toml" || name === "Pipfile" ||
     name === "go.mod" || name === "Cargo.toml" || /^requirements.*\.txt$/i.test(name) ||
     name === "pom.xml" || name === "build.gradle" || name === "build.gradle.kts" ||
-    name.endsWith(".csproj") || name === "Gemfile";
+    name === "libs.versions.toml" || name.endsWith(".csproj") || name === "Gemfile";
 }
 
 function correspondingManifest(lockfile: string): string | undefined {
@@ -203,6 +284,7 @@ function extractDependencies(file: string, content: string, watchedScripts: Set<
   if (name === "pyproject.toml") return parsePyproject(content);
   if (name === "pom.xml") return parsePomXml(content);
   if (name === "build.gradle" || name === "build.gradle.kts") return parseGradle(content);
+  if (name === "libs.versions.toml") return parseGradleVersionCatalog(content);
   if (name.endsWith(".csproj")) return parseCsProj(content);
   if (name === "Gemfile") return parseGemfile(content);
   return new Map();
@@ -293,12 +375,30 @@ function parseGoMod(content: string): Map<string, string> {
 
 function parsePomXml(content: string): Map<string, string> {
   const result = new Map<string, string>();
-  const depRegex = /<dependency>([\s\S]*?)<\/dependency>/g;
-  for (const match of content.matchAll(depRegex)) {
+  const properties = new Map<string, string>();
+  const propsBlock = /<properties>([\s\S]*?)<\/properties>/.exec(content)?.[1] ?? "";
+  for (const pm of propsBlock.matchAll(/<([A-Za-z0-9_.-]+)>\s*([^<]+?)\s*<\/\1>/g)) {
+    properties.set(pm[1], pm[2]);
+  }
+  const managed = new Map<string, string>();
+  const dmBlock = /<dependencyManagement>([\s\S]*?)<\/dependencyManagement>/.exec(content)?.[1] ?? "";
+  const resolveProp = (val: string): string => val.replace(/\$\{([^}]+)\}/g, (_, k: string) => properties.get(k) ?? `\${${k}}`);
+  for (const match of dmBlock.matchAll(/<dependency>([\s\S]*?)<\/dependency>/g)) {
+    const group = /<groupId>\s*([^<\s]+)\s*<\/groupId>/.exec(match[1])?.[1] ?? "";
+    const artifact = /<artifactId>\s*([^<\s]+)\s*<\/artifactId>/.exec(match[1])?.[1] ?? "";
+    const version = resolveProp(/<version>\s*([^<\s]+)\s*<\/version>/.exec(match[1])?.[1] ?? "*");
+    if (group || artifact) {
+      managed.set(`${group}:${artifact}`, version);
+      result.set(`managed:${group}:${artifact}`, version);
+    }
+  }
+  const stripped = content.replace(/<dependencyManagement>[\s\S]*?<\/dependencyManagement>/g, "");
+  for (const match of stripped.matchAll(/<dependency>([\s\S]*?)<\/dependency>/g)) {
     const block = match[1];
     const group = /<groupId>\s*([^<\s]+)\s*<\/groupId>/.exec(block)?.[1] ?? "";
     const artifact = /<artifactId>\s*([^<\s]+)\s*<\/artifactId>/.exec(block)?.[1] ?? "";
-    const version = /<version>\s*([^<\s]+)\s*<\/version>/.exec(block)?.[1] ?? "*";
+    const rawVersion = /<version>\s*([^<\s]+)\s*<\/version>/.exec(block)?.[1];
+    const version = rawVersion ? resolveProp(rawVersion) : (managed.get(`${group}:${artifact}`) ?? "*");
     if (group || artifact) {
       result.set(`${group}:${artifact}`, version);
     }
@@ -308,12 +408,38 @@ function parsePomXml(content: string): Map<string, string> {
 
 function parseGradle(content: string): Map<string, string> {
   const result = new Map<string, string>();
-  const depRegex = /\b(?:implementation|api|testImplementation|compileOnly|runtimeOnly)\s*(?:\(|\s)\s*["']([^"':]+):([^"':]+)(?::([^"':]+))?["']/g;
+  const depRegex = /\b(?:implementation|api|testImplementation|compileOnly|runtimeOnly|classpath|ksp|kapt)\s*(?:\(|\s)\s*["']([^"':]+):([^"':]+)(?::([^"':]+))?["']/g;
   for (const match of content.matchAll(depRegex)) {
     const group = match[1];
     const artifact = match[2];
     const version = match[3] ?? "*";
     result.set(`${group}:${artifact}`, version);
+  }
+  return result;
+}
+
+function parseGradleVersionCatalog(content: string): Map<string, string> {
+  const result = new Map<string, string>();
+  const versions = new Map<string, string>();
+  let section = "";
+  for (const rawLine of content.split(/\r?\n/)) {
+    const header = /^\s*\[([^\]]+)\]\s*$/.exec(rawLine);
+    if (header) {
+      section = header[1].trim();
+      continue;
+    }
+    const line = rawLine.replace(/#.*$/, "").trim();
+    if (!line) continue;
+    if (section === "versions") {
+      const vm = /^([A-Za-z0-9_.-]+)\s*=\s*["']([^"']+)["']/.exec(line);
+      if (vm) versions.set(vm[1], vm[2]);
+    } else if (section === "libraries") {
+      const moduleMatch = /\bmodule\s*=\s*["']([^"']+)["']/.exec(line) ?? /=\s*["']([^"':]+:[^"':]+):([^"']+)["']/.exec(line);
+      if (!moduleMatch) continue;
+      const versionRef = /\bversion\.ref\s*=\s*["']([^"']+)["']/.exec(line)?.[1];
+      const versionLit = /\bversion\s*=\s*["']([^"']+)["']/.exec(line)?.[1] ?? moduleMatch[2];
+      result.set(moduleMatch[1], (versionRef ? versions.get(versionRef) : undefined) ?? versionLit ?? "*");
+    }
   }
   return result;
 }
@@ -402,19 +528,24 @@ function parsePyproject(content: string): Map<string, string> {
       }
       continue;
     }
-    if (isProjectDependencySection && (/^dependencies\s*=/.test(line) || /^optional-dependencies\s*=/.test(line))) {
+    let openedArray = false;
+    if (isProjectDependencySection && (/^dependencies\s*=\s*\[/.test(line) || /^optional-dependencies\s*=\s*\[/.test(line))) {
       readingDependencyArray = true;
-    } else if (section === "project.optional-dependencies" && /^[^=]+\s*=/.test(line)) {
+      openedArray = true;
+    } else if (section === "project.optional-dependencies" && /^[A-Za-z0-9_.-]+\s*=\s*\[/.test(line)) {
       readingDependencyArray = true;
-    } else if (isBuildRequirementSection && /^requires\s*=/.test(line)) {
+      openedArray = true;
+    } else if (isBuildRequirementSection && /^requires\s*=\s*\[/.test(line)) {
       readingDependencyArray = true;
+      openedArray = true;
     }
     if (readingDependencyArray) {
-      for (const match of line.matchAll(/["']([^"']+)["']/g)) {
+      const slice = openedArray ? line.slice(line.indexOf("[") + 1) : line;
+      for (const match of slice.matchAll(/["']([^"']+)["']/g)) {
         const dependency = /^([A-Za-z0-9_.-]+)(?:\[[^\]]+\])?\s*(.*)$/.exec(match[1]);
         if (dependency) result.set(dependency[1], dependency[2].trim());
       }
-      if (line.includes("]")) readingDependencyArray = false;
+      if (slice.includes("]")) readingDependencyArray = false;
     }
   }
   return result;
