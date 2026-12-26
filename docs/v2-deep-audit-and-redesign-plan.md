@@ -128,13 +128,13 @@ flowchart TD
   - `src/contract/template.ts:44` & `src/git/snapshot.ts:150`: omit `.intent/history.jsonl` and `.intent/waivers/` — causing self-inflicted `read_only` errors during active sessions.
   - `src/state/report.ts:62, 104, 116, 177, 197`: `prCommentMarkdown` counts expired/rejected waivers; `report.ts` ignores `read_only_symbols`, `dependencies` policy-only mode, `high_risk_files` scorecard row, and labels renames/copies/typechanges as `"Modified"`.
 - **Tasks:**
-  - [ ] Make `require_approver_codeowners` fail closed when `CODEOWNERS` is missing, unreadable, or has no matching owners.
-  - [ ] Replace flat `Set<string>` with path-aware `matchCodeownersForFile(entries, filePath)` matching GitHub `CODEOWNERS` last-match-wins semantics.
-  - [ ] Thread `codeowners` (and `contract.exceptions`) consistently into `report.ts`, `prSummary.ts`, `dashboard.ts`, `codeLens.ts`, `actions.ts`, `statusMenu.ts`, and `PulseTreeProvider`.
-  - [ ] Add `exceptions.max_waiver_ttl_hours` and `exceptions.require_ttl: true` enforcement; cap `extendWaiverTtl()` and wrap all waiver mutations in `withRepoLock()` + atomic write.
-  - [ ] Add `history.jsonl` to `.intent/.gitignore` and exclude `.intent/history.jsonl` (and distinguish committed vs pending PR waivers cleanly) in `snapshot.ts:150`.
-  - [ ] Fix `report.ts` gaps (`read_only_symbols`, `dependencies` policy-only, `high_risk_files` row, accurate status icons, active-only waiver counts in PR comment).
-  - [ ] Clean up stray root test directories (`intent-cli-test-FYT55S`, `intent-mcp-architecture-test-aNyCOP`) and ensure test teardown always cleans up in `finally`.
+  - [x] Made `require_approver_codeowners` fail closed when `CODEOWNERS` is missing, empty, unreadable, or has no matching owners.
+  - [x] Replaced flat `Set<string>` checks with path-aware `readCodeownersEntries()` + `matchCodeownersForFile()` (GitHub last-match-wins semantics; backward-compatible `CodeownersInput`).
+  - [x] Threaded `codeowners` (and `contract.exceptions`) into `report.ts`, `prSummary.ts`, `dashboard.ts`, `codeLens.ts`, `actions.ts`, `statusMenu.ts`, `treeView.ts`, `PulseTreeProvider`, `violations.ts`, `runtime/contracts.ts`, `cli/index.ts`, and `sessionController.ts`/`commands.ts`/`helpers.ts`.
+  - [x] Added `exceptions.max_waiver_ttl_hours` and `exceptions.require_ttl` enforcement (synced in `schema.ts`, `merger.ts`, and `schemas/intent-contract.schema.json`); capped `extendWaiverTtl()` and wrapped all waiver mutations in `.intent/.waivers.lock` + atomic temp-rename writes with Windows retry.
+  - [x] Added `history.jsonl` to `.intent/.gitignore` (`template.ts`) and `.intent/history.jsonl` to `git rm --cached` (`snapshot.ts`) so `INTENT_CONTRACT_HISTORY=1` never causes self-inflicted `read_only` errors (pending working-tree `.intent/waivers/*.yaml` remain intentionally visible as read-only until committed).
+  - [x] Fixed `report.ts` gaps (`read_only_symbols`, `dependencies` policy-only mode, `High-Risk Files` scorecard row, `R`/`C`/`T` status labels, active-only waiver count in PR comment Markdown).
+  - [x] Cleaned up stray root test directories (`intent-cli-test-FYT55S`, `intent-mcp-architecture-test-aNyCOP`) earlier in `4c3fb00`.
 
 ### 6.3 Signed Audit Receipt Hardening
 - **Problems Verified:**
@@ -142,9 +142,10 @@ flowchart TD
   - `src/state/signedReceipt.ts:94, 110, 115`: `.replace(/\.md$/i, ".json")` overwrites non-`.md` reports with JSON; verify compares JSON against itself if non-`.json` and silently ignores missing companion Markdown.
   - `SignedReceiptPayload` omits `currentTreeHash`, `contractSha256`, `headSha`, `activeTiers`, `keyId`, and finding digest/IDs; `src/cli/index.ts:170` counts expired waivers (`includeExpired = true`).
 - **Tasks:**
-  - [ ] Require an explicit external trust key (`--public-key`) by default; gate self-signed inspection behind explicit `--allow-self-signed` (marked `UNTRUSTED`).
-  - [ ] Derive companion paths deterministically (`${path}.receipt.json` when non-`.md`) and fail verification if companion Markdown is missing or unreadable.
-  - [ ] Expand `SignedReceiptPayload` to `schemaVersion: 2` binding `currentTreeHash`, `baselineTreeHash`, `contractSha256`, `headSha`, `activeTiers`, `keyId`, active-only `waiverCount`, and SHA-256 digest of sorted active finding IDs (preserving v1 verify support).
+  - [x] Require an explicit external trust key (`--public-key`) by default; gated self-signed inspection behind `--allow-self-signed` (flagged `untrustedSelfSigned: true` / `[UNTRUSTED self-signed]`).
+  - [x] Derived companion paths deterministically (`${path}.receipt.json` when non-`.md`) and failed verification when companion Markdown is missing/unreadable (unless `allowMissingCompanion: true`).
+  - [x] Expanded `SignedReceiptPayload` to `schemaVersion: 2` binding `currentTreeHash`, `baselineTreeHash`, `contractSha256`, `headSha`, `activeTiers`, `keyId`, active-only `waiverCount`, and `activeFindingIdsSha256` (preserving v1 verify support).
+  - [x] Verified via 4 new tests in `test/core/phase6-trust.test.ts` (4/4 passing; 49/49 across 8 suites).
 
 ### 6.4 Live UI / QA Bugs & Security Fixes
 - **Problems Verified:**

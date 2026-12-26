@@ -11,7 +11,7 @@ import { findRepositoryRoot, gitBuffer } from "../git/cli";
 import { policyTreeHash } from "../runtime/contracts";
 import { generateComplianceReport } from "../state/report";
 import type { ContractSession } from "../state/session";
-import { readWaiversForContract } from "../state/waivers";
+import { readWaiversForContract, type CodeownersInput } from "../state/waivers";
 import { CONTRACT_PRESETS } from "../ui/presets";
 
 export async function workspaceRepositoryRoot(showError = true): Promise<string | undefined> {
@@ -176,11 +176,12 @@ export async function exportComplianceReport(
   session: ContractSession,
   contract: Contract,
   changes: FileChange[],
-  findings: Finding[]
+  findings: Finding[],
+  codeowners?: CodeownersInput
 ): Promise<void> {
   try {
     const allWaivers = await readWaiversForContract(root, contract.allow_exceptions, true);
-    const reportPath = await generateComplianceReport({ root, session, contract, changes, findings, waivers: allWaivers });
+    const reportPath = await generateComplianceReport({ root, session, contract, changes, findings, waivers: allWaivers, codeowners });
     const uri = vscode.Uri.file(reportPath);
     try {
       await vscode.commands.executeCommand("markdown.showPreview", uri);

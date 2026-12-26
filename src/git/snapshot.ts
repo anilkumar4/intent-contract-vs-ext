@@ -147,7 +147,7 @@ export async function createWorkingTreeSnapshot(
       // Continue even if ignored file status fails
     }
 
-    await retryGitText(root, ["rm", "--cached", "--ignore-unmatch", "--", ".intent/.state.json", ".intent/.violations.md", ".intent/waivers.json"], env);
+    await retryGitText(root, ["rm", "--cached", "--ignore-unmatch", "--", ".intent/.state.json", ".intent/.violations.md", ".intent/waivers.json", ".intent/history.jsonl"], env);
     return (await retryGitText(root, ["write-tree"], env)).trim();
   } finally {
     await safeRemoveTempDir(temporaryDirectory);

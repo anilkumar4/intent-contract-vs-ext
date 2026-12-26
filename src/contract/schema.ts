@@ -69,7 +69,9 @@ export const exceptionsPolicySchema = z.object({
   non_waivable_rules: z.array(z.string().trim().min(1)).optional(),
   require_ticket_pattern: z.string().trim().min(1).optional(),
   require_approver_codeowners: z.boolean().optional(),
-  allow_emergency_override: z.boolean().optional()
+  allow_emergency_override: z.boolean().optional(),
+  require_ttl: z.boolean().optional(),
+  max_waiver_ttl_hours: z.number().int().positive().optional()
 }).strict();
 
 export const contractSchema = z.object({

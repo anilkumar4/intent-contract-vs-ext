@@ -185,7 +185,9 @@
         "non_waivable_rules": { "type": "array", "items": { "type": "string", "minLength": 1 } },
         "require_ticket_pattern": { "type": "string", "minLength": 1 },
         "require_approver_codeowners": { "type": "boolean" },
-        "allow_emergency_override": { "type": "boolean" }
+        "allow_emergency_override": { "type": "boolean" },
+        "require_ttl": { "type": "boolean" },
+        "max_waiver_ttl_hours": { "type": "integer", "minimum": 1 }
       }
     },
     "forbid": {

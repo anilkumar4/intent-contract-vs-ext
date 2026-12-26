@@ -15,7 +15,7 @@ import { createWorkingTreeSnapshot, type SnapshotMode } from "../git/snapshot";
 import { ensurePolicyBaselineRef, policyTreeHash } from "../runtime/contracts";
 import { readSession, type ContractSession } from "../state/session";
 import { writeViolationSummary } from "../state/violations";
-import { filterActiveFindings, readCodeowners, readWaiversForContract, type Waiver } from "../state/waivers";
+import { filterActiveFindings, readCodeownersEntries, readWaiversForContract, type CodeownerRule, type Waiver } from "../state/waivers";
 import { copyFindingsForAgent, type ActionContext } from "../ui/actions";
 import { ArchitectureInspectorPanel } from "../ui/architectureInspector";
 import { IntentContractCodeLensProvider } from "../ui/codeLens";
@@ -51,7 +51,7 @@ export class ExtensionController implements vscode.Disposable {
   private findings: Finding[] = [];
   private changes: FileChange[] = [];
   private waivers = new Map<string, Waiver>();
-  private latestCodeowners: Set<string> | undefined;
+  private latestCodeowners: CodeownerRule[] | undefined;
   private latestArchitectureAnalysis: ArchitectureAnalysis | undefined;
   private checkRunning = false;
   private checkQueued = false;
@@ -77,7 +77,8 @@ export class ExtensionController implements vscode.Disposable {
       session: this.session,
       contract: this.contract,
       findings: this.findings,
-      waivers: this.waivers
+      waivers: this.waivers,
+      codeowners: this.latestCodeowners
     }));
   }
 
@@ -104,6 +105,7 @@ export class ExtensionController implements vscode.Disposable {
   getFindings(): Finding[] { return this.findings; }
   getChanges(): FileChange[] { return this.changes; }
   getWaivers(): Map<string, Waiver> { return this.waivers; }
+  getCodeowners(): CodeownerRule[] | undefined { return this.latestCodeowners; }
   getLatestArchitectureAnalysis(): ArchitectureAnalysis | undefined { return this.latestArchitectureAnalysis; }
   getArchitecturePreviewText(): string { return this.architecturePreviewText; }
 
@@ -116,6 +118,7 @@ export class ExtensionController implements vscode.Disposable {
       getWaivers: () => this.waivers,
       getAllowExceptions: () => this.contract?.allow_exceptions ?? false,
       getContract: () => this.contract,
+      getCodeowners: () => this.latestCodeowners,
       refresh: () => this.runCheck()
     };
   }
@@ -134,6 +137,7 @@ export class ExtensionController implements vscode.Disposable {
       contract: this.contract,
       findings: this.findings,
       waivers: this.waivers,
+      codeowners: this.latestCodeowners,
       onStart: () => this.startContract(),
       onStop: () => this.stopContract(),
       onRecheck: () => this.runCheck("strict"),
@@ -371,7 +375,7 @@ export class ExtensionController implements vscode.Disposable {
       this.warnOnIgnoredWorkspaceOverrides();
       const filteredFindings = detailed.findings;
       const nextWaivers = await readWaiversForContract(repoRoot, this.contract.allow_exceptions);
-      const nextCodeowners = this.contract.exceptions?.require_approver_codeowners ? await readCodeowners(repoRoot) : undefined;
+      const nextCodeowners = this.contract.exceptions?.require_approver_codeowners ? await readCodeownersEntries(repoRoot) : undefined;
       const active = filterActiveFindings(filteredFindings, nextWaivers, Date.now(), this.contract, nextCodeowners);
       const totalMs = Date.now() - totalStart;
 
@@ -431,9 +435,9 @@ export class ExtensionController implements vscode.Disposable {
     this.fileDecorationProvider.update({ root: repoRoot, contract: activeContract, findings: active });
     this.gutterDecorator.update({ root: repoRoot, findings: active, changes: this.changes });
     this.treeProvider.setState(true, this.findings, this.waivers, activeContract, this.latestCodeowners);
-    this.sessionTreeProvider.update({ root: repoRoot, session: activeSession, contract: activeContract, findings: this.findings, waivers: this.waivers, architectureAnalysis: this.latestArchitectureAnalysis });
-    this.waiversTreeProvider.update({ root: repoRoot, session: activeSession, contract: activeContract, findings: this.findings, waivers: this.waivers, architectureAnalysis: this.latestArchitectureAnalysis });
-    this.pulseTreeProvider.update({ root: repoRoot, session: activeSession, contract: activeContract, findings: this.findings, waivers: this.waivers, architectureAnalysis: this.latestArchitectureAnalysis });
+    this.sessionTreeProvider.update({ root: repoRoot, session: activeSession, contract: activeContract, findings: this.findings, waivers: this.waivers, codeowners: this.latestCodeowners, architectureAnalysis: this.latestArchitectureAnalysis });
+    this.waiversTreeProvider.update({ root: repoRoot, session: activeSession, contract: activeContract, findings: this.findings, waivers: this.waivers, codeowners: this.latestCodeowners, architectureAnalysis: this.latestArchitectureAnalysis });
+    this.pulseTreeProvider.update({ root: repoRoot, session: activeSession, contract: activeContract, findings: this.findings, waivers: this.waivers, codeowners: this.latestCodeowners, architectureAnalysis: this.latestArchitectureAnalysis });
     this.statusBar.update(activeContract.name, active);
   }
 
@@ -514,7 +518,7 @@ export class ExtensionController implements vscode.Disposable {
     const cached = this.engine.sessions.get(repoRoot);
     if (cached?.session && cached.contract) {
       const nextCodeowners = cached.contract.exceptions?.require_approver_codeowners
-        ? await readCodeowners(repoRoot)
+        ? await readCodeownersEntries(repoRoot)
         : undefined;
       if (this.engine.sessions.normalizeKey(this.root) !== this.engine.sessions.normalizeKey(repoRoot)) return;
       this.session = cached.session;

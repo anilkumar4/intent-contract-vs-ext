@@ -32,7 +32,7 @@ import { readSession, removeSession, writeSession, type ContractSession } from "
 import {
   addWaiver,
   filterActiveFindings,
-  readCodeowners,
+  readCodeownersEntries,
   readWaiversForContract,
   validateWaiverAgainstPolicy,
   writePrWaiver,
@@ -47,6 +47,7 @@ export interface ContractSummary {
   yaml: string;
   contract: Contract;
   session: ContractSession;
+  activeTiers?: Array<"policy" | "qa" | "task">;
 }
 
 export interface CheckTimings {
@@ -88,7 +89,7 @@ export async function getActiveContract(root: string): Promise<ContractSummary> 
   const policyTree = policyTreeHash(session);
   const yaml = (await gitBuffer(root, ["cat-file", "blob", policyTree + ":" + repoPath])).toString("utf8");
   const effective = await loadEffectiveContractFromTree(root, policyTree, repoPath, yaml);
-  return { path: repoPath, yaml, contract: effective.contract, session };
+  return { path: repoPath, yaml, contract: effective.contract, session, activeTiers: effective.activeTiers };
 }
 
 export async function verifyIntentContract(
@@ -157,7 +158,7 @@ export async function verifyIntentContract(
   const detectMs = Date.now() - detectStart;
 
   const waivers = await readWaiversForContract(root, contract.allow_exceptions);
-  const codeowners = contract.exceptions?.require_approver_codeowners ? await readCodeowners(root) : undefined;
+  const codeowners = contract.exceptions?.require_approver_codeowners ? await readCodeownersEntries(root) : undefined;
   const findings = filterActiveFindings(allFindings, waivers, Date.now(), contract, codeowners);
   try {
     await writeViolationSummary(root, allFindings, waivers, contract, codeowners);
@@ -404,7 +405,7 @@ async function analyzeActiveScopeFiles(root: string) {
   const diff = await diffTrees(root, policyTree, currentTree);
   const { findings: allFindings } = await detectFindingsForWorkspaceDetailed(root, policyTree, diff, contract, repoPath);
   const waivers = await readWaiversForContract(root, contract.allow_exceptions);
-  const codeowners = contract.exceptions?.require_approver_codeowners ? await readCodeowners(root) : undefined;
+  const codeowners = contract.exceptions?.require_approver_codeowners ? await readCodeownersEntries(root) : undefined;
   const activeFindings = filterActiveFindings(allFindings, waivers, Date.now(), contract, codeowners);
 
   const scopeFiles = new Set<string>();
@@ -719,7 +720,7 @@ export async function addContractWaiver(
     throw new Error("Active contract sets allow_exceptions: false; waivers are disallowed.");
   }
   const codeowners = active.contract.exceptions?.require_approver_codeowners
-    ? await readCodeowners(root)
+    ? await readCodeownersEntries(root)
     : undefined;
   const check = validateWaiverAgainstPolicy(waiver, finding, active.contract, codeowners);
   if (!check.allowed) {

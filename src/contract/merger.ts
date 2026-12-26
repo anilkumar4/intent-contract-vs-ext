@@ -505,6 +505,11 @@ function mergeExceptions(docs: RawPolicyDocument[]): ExceptionsPolicy | undefine
   // Upstream ticket pattern wins (strictest policy defined first).
   const ticketPattern = configs.find((cfg) => cfg.require_ticket_pattern)?.require_ticket_pattern;
   const requireCodeowners = configs.some((cfg) => cfg.require_approver_codeowners === true);
+  const requireTtl = configs.some((cfg) => cfg.require_ttl === true);
+  const maxTtlValues = configs
+    .map((cfg) => cfg.max_waiver_ttl_hours)
+    .filter((v): v is number => typeof v === "number" && v > 0);
+  const maxWaiverTtlHours = maxTtlValues.length > 0 ? Math.min(...maxTtlValues) : undefined;
   const emergencyDisabled = configs.some((cfg) => cfg.allow_emergency_override === false);
   const emergencyEnabled = !emergencyDisabled && configs.some((cfg) => cfg.allow_emergency_override === true);
 
@@ -513,6 +518,8 @@ function mergeExceptions(docs: RawPolicyDocument[]): ExceptionsPolicy | undefine
     ...(nonWaivable.length > 0 ? { non_waivable_rules: nonWaivable } : {}),
     ...(ticketPattern ? { require_ticket_pattern: ticketPattern } : {}),
     ...(requireCodeowners ? { require_approver_codeowners: true } : {}),
+    ...(requireTtl ? { require_ttl: true } : {}),
+    ...(maxWaiverTtlHours !== undefined ? { max_waiver_ttl_hours: maxWaiverTtlHours } : {}),
     ...(emergencyDisabled ? { allow_emergency_override: false } : emergencyEnabled ? { allow_emergency_override: true } : {})
   };
 }

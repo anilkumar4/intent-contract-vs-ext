@@ -2,13 +2,14 @@ import * as vscode from "vscode";
 import type { Contract } from "../contract/schema";
 import type { Finding } from "../detectors/types";
 import type { ContractSession } from "../state/session";
-import { filterActiveFindings, type Waiver } from "../state/waivers";
+import { filterActiveFindings, type CodeownersInput, type Waiver } from "../state/waivers";
 
 export interface StatusMenuContext {
   session: ContractSession | undefined;
   contract: Contract | undefined;
   findings: Finding[];
   waivers: Map<string, Waiver>;
+  codeowners?: CodeownersInput;
   onStart: () => Promise<void>;
   onStop: () => Promise<void>;
   onRecheck: () => Promise<void>;
@@ -18,7 +19,7 @@ export interface StatusMenuContext {
 }
 
 export async function showStatusMenu(ctx: StatusMenuContext): Promise<void> {
-  const activeFindings = filterActiveFindings(ctx.findings, ctx.waivers, Date.now(), ctx.contract);
+  const activeFindings = filterActiveFindings(ctx.findings, ctx.waivers, Date.now(), ctx.contract, ctx.codeowners);
   const items: Array<vscode.QuickPickItem & { action: () => Promise<void> | void }> = [];
 
   if (ctx.session && ctx.contract) {

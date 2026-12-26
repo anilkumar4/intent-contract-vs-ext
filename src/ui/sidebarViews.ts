@@ -3,7 +3,7 @@ import type { Contract } from "../contract/schema";
 import type { ContractSession } from "../state/session";
 import type { Finding } from "../detectors/types";
 import type { ArchitectureAnalysis } from "../detectors/architectureDrift";
-import { isWaiverActive, type Waiver } from "../state/waivers";
+import { filterActiveFindings, isWaiverActive, type CodeownersInput, type Waiver } from "../state/waivers";
 
 interface SimpleNode {
   label: string;
@@ -22,6 +22,7 @@ export interface SidebarSnapshot {
   contract?: Contract;
   findings: Finding[];
   waivers: Map<string, Waiver>;
+  codeowners?: CodeownersInput;
   architectureAnalysis?: ArchitectureAnalysis;
 }
 
@@ -160,13 +161,14 @@ export class WaiversDebtTreeProvider extends SimpleTreeProvider {
 
 export class PulseTreeProvider extends SimpleTreeProvider {
   public update(snap: SidebarSnapshot): void {
+    const activeFindings = filterActiveFindings(snap.findings, snap.waivers, Date.now(), snap.contract, snap.codeowners);
     const archCount = snap.architectureAnalysis?.violations.length ?? 0;
     const cycleCount = snap.architectureAnalysis?.cycles?.length ?? 0;
     const frozenCount = snap.architectureAnalysis?.frozenViolations?.length ?? 0;
     const resolvedCount = snap.architectureAnalysis?.resolvedDebt?.length ?? 0;
-    const qaCount = snap.findings.filter((f) => f.detector === "test_weakening" || f.detector === "tautological_tests").length;
-    const apiCount = snap.findings.filter((f) => f.detector === "api_contract").length;
-    const migCount = snap.findings.filter((f) => f.detector === "migrations").length;
+    const qaCount = activeFindings.filter((f) => f.detector === "test_weakening" || f.detector === "tautological_tests").length;
+    const apiCount = activeFindings.filter((f) => f.detector === "api_contract").length;
+    const migCount = activeFindings.filter((f) => f.detector === "migrations").length;
 
     this.refresh([
       {

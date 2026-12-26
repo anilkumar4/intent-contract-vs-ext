@@ -72,6 +72,8 @@ export interface ExceptionsPolicy {
   require_ticket_pattern?: string;
   require_approver_codeowners?: boolean;
   allow_emergency_override?: boolean;
+  require_ttl?: boolean;
+  max_waiver_ttl_hours?: number;
 }
 
 export type HighRiskPack =

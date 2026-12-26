@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { findRepositoryRoot } from "../git/cli";
@@ -16,7 +17,7 @@ import { runPolicyTestFile } from "../qa/policyTest";
 import { createWorkingTreeSnapshot } from "../git/snapshot";
 import { diffTrees } from "../git/diff";
 import { detectFindingsForWorkspace } from "../detectors";
-import { filterActiveFindings, readCodeowners, readWaiversForContract } from "../state/waivers";
+import { filterActiveFindings, readCodeownersEntries, readWaiversForContract } from "../state/waivers";
 import { readSession } from "../state/session";
 import { generateComplianceReport } from "../state/report";
 import { verifySignedReceiptFile, writeSignedReceipt } from "../state/signedReceipt";
@@ -112,10 +113,12 @@ export async function runCli(argv: string[], workingDirectory = process.cwd()): 
       if (options.verify) {
         const verified = await verifySignedReceiptFile(
           path.resolve(workspace, options.verify),
-          options.publicKey ? path.resolve(workspace, options.publicKey) : undefined
+          options.publicKey ? path.resolve(workspace, options.publicKey) : undefined,
+          { allowSelfSigned: options.allowSelfSigned }
         );
         if (verified.valid) {
-          process.stdout.write(`Audit receipt signature VERIFIED (sha256=${verified.payloadSha256}).\n`);
+          const trustNote = verified.untrustedSelfSigned ? " [UNTRUSTED self-signed]" : "";
+          process.stdout.write(`Audit receipt signature VERIFIED${trustNote} (sha256=${verified.payloadSha256}).\n`);
           return 0;
         }
         process.stderr.write(`Audit receipt verification FAILED: ${verified.reason ?? "unknown error"}\n`);
@@ -136,6 +139,9 @@ export async function runCli(argv: string[], workingDirectory = process.cwd()): 
       const diff = await diffTrees(root, policyTree, currentTree);
       const allFindings = await detectFindingsForWorkspace(root, policyTree, diff, summary.contract, summary.path);
       const waivers = await readWaiversForContract(root, summary.contract.allow_exceptions, true);
+      const codeowners = summary.contract.exceptions?.require_approver_codeowners
+        ? await readCodeownersEntries(root)
+        : undefined;
 
       const generatedPath = await generateComplianceReport({
         root,
@@ -143,7 +149,8 @@ export async function runCli(argv: string[], workingDirectory = process.cwd()): 
         contract: summary.contract,
         changes: diff.changes,
         findings: allFindings,
-        waivers
+        waivers,
+        codeowners
       }, { badgePath, prCommentPath });
 
       if (outputPath) {
@@ -153,21 +160,29 @@ export async function runCli(argv: string[], workingDirectory = process.cwd()): 
 
       if (options.signKey) {
         const targetMd = outputPath ?? generatedPath;
-        const codeowners = summary.contract.exceptions?.require_approver_codeowners
-          ? await readCodeowners(root)
-          : undefined;
         const active = filterActiveFindings(allFindings, waivers, Date.now(), summary.contract, codeowners);
         const activeErrs = active.filter((f) => f.severity === "error").length;
         const activeWarns = active.filter((f) => f.severity === "warning").length;
+        const activeWaivedCount = allFindings.length - active.length;
+        const contractSha256 = crypto.createHash("sha256").update(summary.yaml, "utf8").digest("hex");
+        const activeFindingIdsSha256 = crypto
+          .createHash("sha256")
+          .update(active.map((f) => f.id).sort().join("\n"), "utf8")
+          .digest("hex");
         const receiptPath = await writeSignedReceipt(targetMd, {
-          schemaVersion: 1,
+          schemaVersion: 2,
           generatedAt: new Date().toISOString(),
           contractName: summary.contract.name,
           policyTreeHash: sessionPolicyTreeHash(session),
           baselineTreeHash: session.baselineTreeHash,
+          currentTreeHash: currentTree,
+          contractSha256,
+          headSha: session.headSha,
+          activeTiers: summary.activeTiers,
+          activeFindingIdsSha256,
           errorCount: activeErrs,
           warningCount: activeWarns,
-          waiverCount: waivers.size,
+          waiverCount: activeWaivedCount,
           passed: activeErrs === 0
         }, path.resolve(workspace, options.signKey));
         process.stdout.write(`Signed audit receipt generated: ${receiptPath}\n`);
@@ -392,6 +407,7 @@ interface ReportCliOptions {
   signKey?: string;
   verify?: string;
   publicKey?: string;
+  allowSelfSigned?: boolean;
 }
 
 function parseReportOptions(args: string[]): ReportCliOptions {
@@ -410,6 +426,8 @@ function parseReportOptions(args: string[]): ReportCliOptions {
       options.verify = requireValue(args, ++index, "--verify");
     } else if (arg === "--public-key") {
       options.publicKey = requireValue(args, ++index, "--public-key");
+    } else if (arg === "--allow-self-signed") {
+      options.allowSelfSigned = true;
     } else if (arg === "--help" || arg === "-h") {
       writeUsage();
       return options;

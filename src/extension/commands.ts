@@ -95,7 +95,8 @@ export function registerExtensionCommands(context: vscode.ExtensionContext, cont
           contract: controller.getContract(),
           findings: controller.getFindings(),
           changes: controller.getChanges(),
-          waivers: controller.getWaivers()
+          waivers: controller.getWaivers(),
+          codeowners: controller.getCodeowners()
         }),
         () => controller.runCheck(),
         revertOutOfScopeWithConfirm,
@@ -249,7 +250,13 @@ export function registerExtensionCommands(context: vscode.ExtensionContext, cont
         void vscode.window.showWarningMessage("Start an Intent Contract session first.");
         return;
       }
-      const markdown = generatePrContractSummary(activeSession, activeContract, controller.getFindings(), controller.getWaivers());
+      const markdown = generatePrContractSummary(
+        activeSession,
+        activeContract,
+        controller.getFindings(),
+        controller.getWaivers(),
+        controller.getCodeowners()
+      );
       await vscode.env.clipboard.writeText(markdown);
       void vscode.window.showInformationMessage("PR Contract Summary copied to clipboard.");
     }),
@@ -281,9 +288,14 @@ export function registerExtensionCommands(context: vscode.ExtensionContext, cont
     vscode.commands.registerCommand("intentContract.extendWaiver", async (item?: { waiverId?: string }) => {
       const repoRoot = controller.getRoot();
       if (!repoRoot || !item?.waiverId) return;
-      if (await extendWaiverTtl(repoRoot, item.waiverId, 24)) {
-        await controller.runCheck("strict");
-        void vscode.window.showInformationMessage(`Extended waiver ${item.waiverId.slice(0, 8)} by 24 hours.`);
+      try {
+        const maxTtlHours = controller.getContract()?.exceptions?.max_waiver_ttl_hours;
+        if (await extendWaiverTtl(repoRoot, item.waiverId, 24, maxTtlHours)) {
+          await controller.runCheck("strict");
+          void vscode.window.showInformationMessage(`Extended waiver ${item.waiverId.slice(0, 8)} by 24 hours.`);
+        }
+      } catch (err) {
+        void vscode.window.showErrorMessage(`Could not extend waiver: ${errorMessage(err)}`);
       }
     }),
     vscode.commands.registerCommand("intentContract.applyPreset", async () => {
@@ -299,7 +311,14 @@ export function registerExtensionCommands(context: vscode.ExtensionContext, cont
         void vscode.window.showWarningMessage("Start an Intent Contract session before exporting a compliance report.");
         return;
       }
-      await exportComplianceReport(repoRoot, activeSession, activeContract, controller.getChanges(), controller.getFindings());
+      await exportComplianceReport(
+        repoRoot,
+        activeSession,
+        activeContract,
+        controller.getChanges(),
+        controller.getFindings(),
+        controller.getCodeowners()
+      );
     }),
     vscode.commands.registerCommand("intentContract.reportIssue", () => openReportIssueUrl(context)),
     vscode.commands.registerCommand("intentContract.statusClick", () => showStatusMenu(controller.getStatusMenuContext()))

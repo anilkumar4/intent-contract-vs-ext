@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { Contract, FileChange, Finding } from "../detectors/types";
 import type { ContractSession } from "./session";
-import { filterActiveFindings, type Waiver } from "./waivers";
+import { filterActiveFindings, type CodeownersInput, type Waiver } from "./waivers";
 import { policyTreeHash } from "../runtime/contracts";
 import { matchesPatterns } from "../detectors/scope";
 
@@ -13,6 +13,7 @@ export interface ReportContext {
   changes: FileChange[];
   findings: Finding[];
   waivers: Map<string, Waiver>;
+  codeowners?: CodeownersInput;
 }
 
 export interface ReportOptions {
@@ -47,9 +48,11 @@ export function generateBadgeSvg(passed: boolean): string {
 }
 
 export function generatePrCommentMarkdown(ctx: ReportContext): string {
-  const activeFindings = filterActiveFindings(ctx.findings, ctx.waivers, Date.now(), ctx.contract);
+  const now = Date.now();
+  const activeFindings = filterActiveFindings(ctx.findings, ctx.waivers, now, ctx.contract, ctx.codeowners);
   const activeErrors = activeFindings.filter((f) => f.severity === "error");
   const isCompliant = activeErrors.length === 0;
+  const activeWaivedCount = ctx.findings.length - activeFindings.length;
 
   return `## 🛡️ Intent Contract CI Report: ${isCompliant ? "✅ PASSED" : "❌ FAILED"}
 
@@ -59,7 +62,7 @@ export function generatePrCommentMarkdown(ctx: ReportContext): string {
 - **Modified Files**: \`${ctx.changes.length}\`
 - **Active Errors**: \`${activeErrors.length}\`
 - **Active Warnings**: \`${activeFindings.length - activeErrors.length}\`
-- **Waivers Granted**: \`${ctx.waivers.size}\`
+- **Waivers Granted**: \`${activeWaivedCount}\`
 
 ${activeFindings.length === 0 ? "> 🎉 **All changesets strictly satisfy task scope and safety guardrails.**" : `
 ### ⚠️ Outstanding Violations
@@ -79,7 +82,7 @@ export async function generateComplianceReport(ctx: ReportContext, options?: Rep
   const fileDate = timestamp.replace(/[:.]/g, "-");
   const reportPath = path.join(reportsDir, `compliance-report-${fileDate}.md`);
 
-  const activeFindings = filterActiveFindings(ctx.findings, ctx.waivers, Date.now(), ctx.contract);
+  const activeFindings = filterActiveFindings(ctx.findings, ctx.waivers, Date.now(), ctx.contract, ctx.codeowners);
   const activeErrors = activeFindings.filter((f) => f.severity === "error");
   const activeWarnings = activeFindings.filter((f) => f.severity === "warning");
 
@@ -87,6 +90,7 @@ export async function generateComplianceReport(ctx: ReportContext, options?: Rep
   const symbolViolations = activeFindings.filter((f) => f.detector === "symbol_scope");
   const testViolations = activeFindings.filter((f) => f.detector === "test_weakening" || f.detector === "tautological_tests");
   const depViolations = activeFindings.filter((f) => f.detector === "dependencies");
+  const highRiskViolations = activeFindings.filter((f) => f.detector === "high_risk_files");
   const archViolations = activeFindings.filter((f) => f.detector === "architecture_drift");
   const apiViolations = activeFindings.filter((f) => f.detector === "api_contract");
   const migrationViolations = activeFindings.filter((f) => f.detector === "migrations");
@@ -101,7 +105,10 @@ export async function generateComplianceReport(ctx: ReportContext, options?: Rep
     : "Unknown";
 
   // Dimension evaluations (D5)
-  const symbolChecksConfigured = Boolean(ctx.contract.scope.modify_symbols && ctx.contract.scope.modify_symbols.length > 0);
+  const symbolChecksConfigured = Boolean(
+    (ctx.contract.scope.modify_symbols && ctx.contract.scope.modify_symbols.length > 0) ||
+    (ctx.contract.scope.read_only_symbols && ctx.contract.scope.read_only_symbols.length > 0)
+  );
   const symbolStatus = !symbolChecksConfigured ? "⚪ Not Configured" : (symbolViolations.length === 0 ? "✅ PASS" : "❌ FAIL");
   const symbolOutcome = !symbolChecksConfigured
     ? "No symbol boundaries specified (file-level scope active)"
@@ -113,10 +120,10 @@ export async function generateComplianceReport(ctx: ReportContext, options?: Rep
     ? "Test weakening checks disabled in contract forbid list"
     : (testViolations.length === 0 ? "Zero assertion deletions, matcher downgrades, or skipped tests" : `${testViolations.length} test weakening attempt(s) detected`);
 
-  const depChecksEnabled = ctx.contract.forbid.includes("new_dependencies");
+  const depChecksEnabled = ctx.contract.forbid.includes("new_dependencies") || Boolean(ctx.contract.dependencies);
   const depStatus = !depChecksEnabled ? "⚪ Not Evaluated" : (depViolations.length === 0 ? "✅ PASS" : "❌ FAIL");
   const depOutcome = !depChecksEnabled
-    ? "Dependency checks disabled in contract forbid list"
+    ? "Dependency checks disabled in contract policy"
     : (depViolations.length === 0 ? "Zero unvetted package manifests or malicious scripts added" : `${depViolations.length} dependency risk(s) flagged`);
 
   let archStatus: string;
@@ -141,6 +148,11 @@ export async function generateComplianceReport(ctx: ReportContext, options?: Rep
   }
 
   const extraScorecardRows: string[] = [];
+  if (ctx.contract.forbid.includes("high_risk_files")) {
+    extraScorecardRows.push(
+      `| **High-Risk Files** | ${highRiskViolations.length === 0 ? "✅ PASS" : "❌ FAIL"} | ${highRiskViolations.length === 0 ? "Zero unauthorized high-risk file modifications" : `${highRiskViolations.length} high-risk file change(s)`} |`
+    );
+  }
   if (ctx.contract.forbid.includes("api_breaking_changes")) {
     extraScorecardRows.push(
       `| **Public API Stability** | ${apiViolations.length === 0 ? "✅ PASS" : "❌ FAIL"} | ${apiViolations.length === 0 ? "Zero breaking API or schema removals detected" : `${apiViolations.length} breaking API change(s)`} |`
@@ -194,7 +206,17 @@ ${ctx.changes.length === 0 ? "_No files were modified during this session._" : `
 ${ctx.changes.map((change) => {
   const file = change.newFile ?? change.file;
   const fileFindings = activeFindings.filter((f) => f.file === file);
-  const statusIcon = change.status === "A" ? "🟢 Added" : change.status === "D" ? "🔴 Deleted" : "🟡 Modified";
+  const statusIcon = change.status === "A"
+    ? "🟢 Added"
+    : change.status === "D"
+      ? "🔴 Deleted"
+      : change.status === "R"
+        ? "🔵 Renamed"
+        : change.status === "C"
+          ? "🟣 Copied"
+          : change.status === "T"
+            ? "🟠 Type Changed"
+            : "🟡 Modified";
   const findingsBadge = fileFindings.length === 0 ? "✅ Clean" : `⚠️ ${fileFindings.length} Finding(s)`;
   const isReadOnlyViolation = scopeViolations.some((f) => f.file === file && f.rule === "read_only");
   const isOutsideModifyViolation = scopeViolations.some((f) => f.file === file && f.rule === "outside_modify");

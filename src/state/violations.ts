@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { Contract, Finding } from "../detectors/types";
-import { filterActiveFindings, type Waiver } from "./waivers";
+import { filterActiveFindings, type CodeownersInput, type Waiver } from "./waivers";
 import { formatFindingsForAgent } from "./formatViolations";
 
 export async function writeViolationSummary(
@@ -9,7 +9,7 @@ export async function writeViolationSummary(
   findings: Finding[],
   waivers: Map<string, Waiver>,
   contract?: Contract,
-  codeowners?: Set<string>
+  codeowners?: CodeownersInput
 ): Promise<void> {
   const active = filterActiveFindings(findings, waivers, Date.now(), contract, codeowners);
   const directory = path.join(root, ".intent");

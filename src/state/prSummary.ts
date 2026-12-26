@@ -1,15 +1,16 @@
 import type { Contract } from "../contract/schema";
 import type { ContractSession } from "../state/session";
 import type { Finding } from "../detectors/types";
-import { filterActiveFindings, type Waiver } from "../state/waivers";
+import { filterActiveFindings, type CodeownersInput, type Waiver } from "../state/waivers";
 
 export function generatePrContractSummary(
   session: ContractSession,
   contract: Contract,
   allFindings: Finding[],
-  waivers: Map<string, Waiver>
+  waivers: Map<string, Waiver>,
+  codeowners?: CodeownersInput
 ): string {
-  const active = filterActiveFindings(allFindings, waivers, Date.now(), contract);
+  const active = filterActiveFindings(allFindings, waivers, Date.now(), contract, codeowners);
   const errors = active.filter((f) => f.severity === "error");
   const warnings = active.filter((f) => f.severity === "warning");
   const waivedCount = allFindings.length - active.length;

@@ -1,6 +1,6 @@
 import * as vscode from "vscode";
 import type { Contract, Finding } from "../detectors/types";
-import { filterActiveFindings, findWaiverForFinding, type Waiver } from "../state/waivers";
+import { filterActiveFindings, findWaiverForFinding, type CodeownersInput, type Waiver } from "../state/waivers";
 
 export type FindingsGroupMode = "file" | "severity" | "detector" | "persona";
 
@@ -48,12 +48,12 @@ export class FindingsTreeProvider implements vscode.TreeDataProvider<TreeNode> {
   private findings: Finding[] = [];
   private waivers = new Map<string, Waiver>();
   private contract: Contract | undefined;
-  private codeowners: Set<string> | undefined;
+  private codeowners: CodeownersInput | undefined;
   private active = false;
   private groupMode: FindingsGroupMode = "file";
   private filterText = "";
 
-  setState(active: boolean, findings: Finding[], waivers: Map<string, Waiver>, contract?: Contract, codeowners?: Set<string>): void {
+  setState(active: boolean, findings: Finding[], waivers: Map<string, Waiver>, contract?: Contract, codeowners?: CodeownersInput): void {
     this.active = active;
     this.findings = findings;
     this.waivers = waivers;

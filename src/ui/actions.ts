@@ -4,7 +4,7 @@ import { revertFileToBaseline } from "../git/revert";
 import type { Contract, FileChange, Finding } from "../detectors/types";
 import { policyTreeHash } from "../runtime/contracts";
 import type { ContractSession } from "../state/session";
-import { addWaiver, filterActiveFindings, findWaiverForFinding, type Waiver } from "../state/waivers";
+import { addWaiver, filterActiveFindings, findWaiverForFinding, type CodeownersInput, type Waiver } from "../state/waivers";
 import { formatFindingsForAgent } from "../state/formatViolations";
 import { resolveRepoFile } from "../util/paths";
 
@@ -16,6 +16,7 @@ export interface ActionContext {
   getWaivers(): Map<string, Waiver>;
   getAllowExceptions(): boolean;
   getContract?(): Contract | undefined;
+  getCodeowners?(): CodeownersInput | undefined;
   refresh(): Promise<void>;
 }
 
@@ -75,7 +76,7 @@ export async function waiveFinding(finding: Finding | undefined, context: Action
     void vscode.window.showWarningMessage("This contract does not allow exceptions.");
     return;
   }
-  const selected = finding ?? await chooseFinding(context.getFindings(), context.getWaivers(), context.getContract?.());
+  const selected = finding ?? await chooseFinding(context.getFindings(), context.getWaivers(), context.getContract?.(), context.getCodeowners?.());
   if (!selected) return;
   if (findWaiverForFinding(selected, context.getWaivers())) {
     void vscode.window.showInformationMessage("This finding is already waived.");
@@ -141,7 +142,7 @@ export async function waiveFinding(finding: Finding | undefined, context: Action
 }
 
 export async function copyFindingsForAgent(context: ActionContext): Promise<void> {
-  const active = filterActiveFindings(context.getFindings(), context.getWaivers(), Date.now(), context.getContract?.());
+  const active = filterActiveFindings(context.getFindings(), context.getWaivers(), Date.now(), context.getContract?.(), context.getCodeowners?.());
   await vscode.env.clipboard.writeText(formatFindingsForAgent(active));
   void vscode.window.showInformationMessage("Intent Contract findings copied to the clipboard.");
 }
@@ -150,8 +151,8 @@ function findChange(finding: Finding, changes: FileChange[]): FileChange | undef
   return changes.find((change) => change.file === finding.file || change.oldFile === finding.file || change.newFile === finding.file);
 }
 
-async function chooseFinding(findings: Finding[], waivers: Map<string, Waiver>, contract?: Contract): Promise<Finding | undefined> {
-  const options = filterActiveFindings(findings, waivers, Date.now(), contract)
+async function chooseFinding(findings: Finding[], waivers: Map<string, Waiver>, contract?: Contract, codeowners?: CodeownersInput): Promise<Finding | undefined> {
+  const options = filterActiveFindings(findings, waivers, Date.now(), contract, codeowners)
     .map((finding) => ({ label: finding.file, description: `${finding.severity} · ${finding.detector} · ${finding.message}`, finding }));
   if (options.length === 0) {
     void vscode.window.showInformationMessage("There are no active findings to waive.");

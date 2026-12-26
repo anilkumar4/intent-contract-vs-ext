@@ -3,7 +3,7 @@ import path from "node:path";
 import type { Finding, FileChange } from "../detectors/types";
 import type { Contract } from "../contract/schema";
 import type { ContractSession } from "../state/session";
-import { filterActiveFindings, type Waiver } from "../state/waivers";
+import { filterActiveFindings, type CodeownersInput, type Waiver } from "../state/waivers";
 import { computeQaIntegritySummary, type QaIntegritySummary } from "../qa/qaMetrics";
 import { buildCspMeta, createNonce, escapeJsonForScript } from "./webviewSecurity";
 
@@ -14,6 +14,7 @@ export interface DashboardContext {
   findings: Finding[];
   changes: FileChange[];
   waivers: Map<string, Waiver>;
+  codeowners?: CodeownersInput;
 }
 
 interface DashboardStatePayload {
@@ -193,7 +194,7 @@ export class MissionControlDashboardPanel {
 
   private buildPayload(ctx: DashboardContext): DashboardStatePayload {
     const isActive = Boolean(ctx.session && ctx.contract);
-    const activeFindings = filterActiveFindings(ctx.findings, ctx.waivers, Date.now(), ctx.contract);
+    const activeFindings = filterActiveFindings(ctx.findings, ctx.waivers, Date.now(), ctx.contract, ctx.codeowners);
     const errorCount = activeFindings.filter((f) => f.severity === "error").length;
     const warningCount = activeFindings.filter((f) => f.severity === "warning").length;
 
@@ -248,7 +249,7 @@ export class MissionControlDashboardPanel {
       void vscode.window.showWarningMessage("No active contract session.");
       return;
     }
-    const activeFindings = filterActiveFindings(ctx.findings, ctx.waivers, Date.now(), ctx.contract);
+    const activeFindings = filterActiveFindings(ctx.findings, ctx.waivers, Date.now(), ctx.contract, ctx.codeowners);
     if (activeFindings.length === 0) {
       void vscode.window.showInformationMessage("Workspace is 100% compliant! No corrective prompt needed.");
       return;
