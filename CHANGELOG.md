@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [2.0.0] - 2026-12-26
+
+Major v2.0.0 release completing Phase 9 (`5707852`), Phase 10 (`fdef697`), bundled pure-WASM `web-tree-sitter` / binary SQLite / Apache Parquet (`d1dbf3f`), Section 8 top-5 module decomposition (`eeb61d4`), full `≤ 350`-line decomposition across all `src/` modules, strict external-CSS webview CSP (zero `'unsafe-inline'`), VS Code Test Explorer coverage badges, live multi-root background checks, and `v2.0.0` docs/schema alignment (`39/39` test files, `264/264` tests verified).
+
+### Added
+- **IDE-Native Developer Experience (Phase 9, `5707852`)**:
+  - Simultaneous multi-root repository map (`readonly repos = new Map<string, RepoControllerState>()`) with live background repository checks (`checkSingleRepoState()` / `refreshBackgroundRepos()`) and multi-repo status bar summary.
+  - Bidirectional `CustomTextEditorProvider` visual YAML designer (`intentContract.yamlDesigner`), lightweight YAML intelligence (hover, completion, go-to-definition, glob match-count CodeLens), and inline `Comments API` waiver threads (`src/ui/waiverComments.ts`).
+  - Shared ThemeColor external stylesheet (`media/webview.css`), panel serializers across Dashboard / Architecture Inspector / Visual Builder, `l10n` bundle (`l10n/bundle.l10n.json`, `package.nls.json`), `viewsWelcome`, `keybindings`, `problemMatchers`, and Workspace Trust declarations.
+  - CLI expanded to **23 subcommands** (+ `--version`/`-v`, `--workspace`) and MCP v2 expanded to **11 tools** with `2025-03-26` negotiation, `roots/list`, `resources`, `prompts`, and `dryRun` reverts.
+- **QA/SDET Superpowers & Enterprise Control Plane (Phase 10, `fdef697`, `d1dbf3f`)**:
+  - Native VS Code Test Explorer controller (`src/ui/testingController.ts`) with LCOV/Cobertura `TestRun.addCoverage()` coverage badges (guarded for VS Code `>= 1.88`).
+  - Real diff coverage (`computeDiffCoverage`), branch/function/per-file LCOV & Cobertura metrics, nested JUnit leaf dedup, fail-closed `minCoveragePct`, reverse-import `test_impact` detector, mutation-score ingestion (`intent-contract mutation`), flaky-test quarantine ledger (`.intent/quarantine.yaml` + `intent-contract quarantine`), AST-verified `@req` traceability, Contract Coverage Matrix (scanning untouched repo tests via `src/qa/repoTestScanner.ts`), and policy self-test parity.
+  - Pure-WASM `web-tree-sitter` `0.27.3` runtime (`dist/web-tree-sitter.wasm`, `207.77 KB`) with `intent-contract grammars status|install --from <dir>`, plus real binary SQLite 3 (pure-WASM `sql.js`, `dist/sql-wasm.wasm`, `672.15 KB`) and binary Apache Parquet (`hyparquet-writer`) drift history exports — zero native C++ addons (offline VSIX `26 files / 3.2 MB`).
+  - Zero-dependency PR/merge-queue attestation helper (`scripts/attest-receipt.mjs`) and `.github/workflows/receipt-attestation.example.yml`.
+- **Alignment Regression Tests**: Added `test/core/v2-alignment.test.ts` (3 tests verifying zero `'unsafe-inline'` + ARIA landmarks across all 3 webviews, untouched repo test scanning in the Dashboard Coverage Matrix, and `TestRun.addCoverage()` badge attachment).
+
+### Changed
+- **Full `≤ 350`-Line Decomposition (`eeb61d4` + `v2.0.0`)**: Decomposed the top-5 oversized modules plus all 18 remaining `src/` files exceeding 350 lines into focused sub-modules with thin re-export facades. Every `.ts` file under `src/` is now `≤ 349` lines (`191` files, `24,890` lines; largest file: `src/extension/session/controller.ts` at `349` lines).
+- **Strict External-CSS Webviews & Accessibility**: Migrated `dashboard`, `visualBuilder`, and `architectureInspector` onto shared `media/webview.css` with VS Code ThemeColors, strict CSP (`buildStrictExternalCsp`), ARIA landmarks/tabs/live regions, and removed `'unsafe-inline'` from `src/ui/webviewSecurity.ts`.
+- **Remote-Friendly File Watching**: Switched `src/ui/fileWatcher.ts` to prefer `vscode.workspace.fs` with `node:fs` fallback.
+- **10,000-File Benchmark Verification**: Re-ran `scripts/bench.mjs --files 10000` — `start (strict)` `1927 ms`, `check (strict)` `1811 ms`, `check (fast)` **`984 ms`** (< `1,000 ms` target), `stop` `311 ms`.
+- **Schema & Documentation Sync**: Updated `schemas/intent-contract.schema.json` `requirements` description, `README.md` (all 23 CLI commands & 11 MCP tools), `project_analysis.md`, `docs/v2-deep-audit-and-redesign-plan.md`, `docs/how-to-investigate-issues.md`, and `.github/ISSUE_TEMPLATE/bug_report.yml`.
+
+### Fixed
+- **AST & Multi-Language Hardening (`fdef697`, `d1dbf3f`)**: Fixed `treeSitterAdapter.ts` skip false positives, multiline assertions, mocks, Go `type_spec`, and `collectDecoratorsText` bounds; fixed `tsAdapter.ts` exports/describe.skip/Chai/Cypress/sinon/nock/msw/Promise.all; fixed `multiLangAdapter.ts` Go strings/brace-matching/Python skips; fixed `testIntegrityV2.ts` per-block diffs, dilution bypass, and sabotage patterns; deduplicated `empty_test_block` vs `assertion_free_test`; and updated `resolveBundledTreeSitterWasmPath()` relative depth after decomposition into `src/ast/treeSitter/loader.ts`.
+- **Contract Coverage Matrix**: Updated `src/qa/traceability.ts` so untouched repository test files covering contract requirements appear in the Dashboard Coverage Matrix.
+
+---
+
 ## [1.3.0] - 2026-12-26
 
 Phase 8 release delivering the blob-SHA incremental full-graph architecture engine, unified multi-language AST detector upgrades, offline policy federation, historical simulation, rule explainer, break-glass overrides, and opt-in offline secret scanning (`35/35` test files, `244/244` tests verified).

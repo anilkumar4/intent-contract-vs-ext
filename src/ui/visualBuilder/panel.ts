@@ -8,6 +8,7 @@ import { findRepositoryRoot } from "../../git/cli";
 import { calculateScopeImpact, suggestAutoScope } from "../presets";
 import { renderVisualBuilderHtml } from "./html";
 import { discoverDiagrams, discoverFolders, extractSymbolsFromText, generateAgentPrompt } from "./symbolExtractor";
+import { sharedStylesheetUri } from "../webview/shared";
 
 export interface VisualBuilderLiveContext {
   modifiedFiles: string[];
@@ -17,6 +18,7 @@ export interface VisualBuilderLiveContext {
 export class VisualContractBuilderPanel {
   public static currentPanel: VisualContractBuilderPanel | undefined;
   private readonly panel: vscode.WebviewPanel;
+  private readonly extensionUri: vscode.Uri;
   private disposables: vscode.Disposable[] = [];
   private onStartContract?: (name: string) => Promise<void>;
   private getLiveContext?: () => VisualBuilderLiveContext;
@@ -50,6 +52,7 @@ export class VisualContractBuilderPanel {
 
     VisualContractBuilderPanel.currentPanel = new VisualContractBuilderPanel(
       panel,
+      extensionUri,
       onStartContract,
       getLiveContext,
       initialEditorText
@@ -60,11 +63,13 @@ export class VisualContractBuilderPanel {
 
   private constructor(
     panel: vscode.WebviewPanel,
+    extensionUri: vscode.Uri,
     onStartContract?: (name: string) => Promise<void>,
     getLiveContext?: () => VisualBuilderLiveContext,
     initialEditorText?: string
   ) {
     this.panel = panel;
+    this.extensionUri = extensionUri;
     this.onStartContract = onStartContract;
     this.getLiveContext = getLiveContext;
     this.initialEditorText = initialEditorText;
@@ -141,7 +146,10 @@ export class VisualContractBuilderPanel {
     const diagrams = root ? await discoverDiagrams(root) : [];
     const activeSymbols = extractSymbolsFromText(this.initialEditorText ?? vscode.window.activeTextEditor?.document.getText());
     const detectedFolders = root ? await discoverFolders(root) : ["src/**", "test/**"];
-    this.panel.webview.html = renderVisualBuilderHtml(this.panel.webview.cspSource ?? "", {
+    const cssUri = typeof this.panel.webview.asWebviewUri === "function"
+      ? String(sharedStylesheetUri(this.panel.webview, this.extensionUri))
+      : "";
+    this.panel.webview.html = renderVisualBuilderHtml(this.panel.webview.cspSource ?? "", cssUri, {
       diagrams,
       activeSymbols,
       detectedFolders

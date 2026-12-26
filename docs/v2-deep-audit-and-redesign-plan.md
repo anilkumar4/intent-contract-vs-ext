@@ -257,7 +257,7 @@ flowchart TD
 
 ## 6. Phase 9 (`v1.4.0`) — IDE-Native Developer Experience Redesign
 
-> **Status: Complete (`37/37` test files, `255/255` tests verified, `24 files / 2.67 MB` VSIX)** — Core platform batch (`d72838b`) plus deferred multi-root, `CustomTextEditorProvider`, `Comments API`, shared webview kit/serializers, `l10n`, CLI, MCP v2, diagnostics, badges, and QuickFix polish (this commit).
+> **Status: Complete (`5707852`, verified in `v2.0.0`)** — Core platform batch (`d72838b`) plus simultaneous multi-root background checks, `CustomTextEditorProvider`, `Comments API`, shared external-CSS webview kit/serializers, `vscode.workspace.fs` file watcher, `l10n`, CLI (23 subcommands), MCP v2 (11 tools), diagnostics, badges, and QuickFix polish.
 
 **Objective:** Elevate Intent Contract from "great extension" to **best-in-class VS Code citizen** with deep platform integration, zero friction, and full accessibility.
 
@@ -291,6 +291,8 @@ flowchart TD
 ---
 
 ## 7. Phase 10 (`v1.5.0` → `v2.0.0`) — QA/SDET Superpowers & Enterprise Control Plane
+
+> **Status: Complete (`fdef697`, `d1dbf3f`, `eeb61d4`, released in `v2.0.0`)** — All Phase 10 AST hardening, VS Code Test Explorer + coverage badges, real diff-coverage/mutation/quarantine/traceability QA superpowers, pure-WASM `web-tree-sitter` + binary SQLite/Parquet export (zero native C++ addons), PR attestation helper, full `≤ 350`-line decomposition, strict CSP/ARIA webviews, and `10k`-file `< 1,000 ms` `fast` benchmark verified.
 
 **Objective:** Give **QA Engineers / SDETs** and **Engineering Leaders** deterministic, CI-grade verification that AI-generated tests actually catch bugs and trace back to requirements.
 
@@ -346,16 +348,16 @@ All 5 Phase 6 PRs are implemented, verified, and released in `v1.1.0`:
 
 ## 10. Quality Gates & Success Metrics
 
-| Metric | `v1.0.2` Baseline | `v2.0.0` Target |
-| --- | --- | --- |
-| Policy / waiver fail-open paths | Multiple verified | **0** (adversarially tested) |
-| Signed receipt self-sign acceptance | Accepted by default | **Rejected** unless `--allow-self-signed` |
-| Graph rule coverage on normal `check` | Changed files only | **100% full graph** via blob-SHA cache |
-| Symbol-scope languages | JS/TS + Python (regex) | **7+ languages** via `LanguageAstAdapter` |
-| `fast` check latency (`10,000` files) | `2008 ms` | **< 1,000 ms** (with scoped watch + cached graph) |
-| Worktree / DIRC v4 / SHA-256 support | Broken / silent degrade | **Fully supported** (safe `strict` fallback) |
-| Simultaneous multi-root repos | Single active root | **All workspace repos live** |
-| `.intent/*.yaml` authoring | Plain text + no-op schema | **Bidirectional Designer + YAML LSP** |
-| VS Code `Test Explorer` & `Comments` API | None | **Native policy tests, impact & waiver threads** |
-| Largest single `src/` file | `1,130` lines | **≤ 350 lines** (after decomposition) |
-| Webview theme/keyboard/state persistence | Partial / hardcoded colors | **100% ThemeColor, ARIA & reload-safe** |
+| Metric | `v1.0.2` Baseline | `v2.0.0` Target | `v2.0.0` Verified Actual |
+| --- | --- | --- | --- |
+| Policy / waiver fail-open paths | Multiple verified | **0** (adversarially tested) | **0** (`phase6-policy`, `phase6-trust` green) |
+| Signed receipt self-sign acceptance | Accepted by default | **Rejected** unless `--allow-self-signed` | **Rejected** (`--public-key` required by default) |
+| Graph rule coverage on normal `check` | Changed files only | **100% full graph** via blob-SHA cache | **100% full graph** (`graphIndex.ts`, `20k` cap) |
+| Symbol-scope languages | JS/TS + Python (regex) | **7+ languages** via `LanguageAstAdapter` | **8 languages** (JS/TS + Py/Go/Java/Kt/C#/Rust; bundled `web-tree-sitter` WASM) |
+| `fast` check latency (`10,000` files) | `2008 ms` | **< 1,000 ms** (with scoped watch + cached graph) | **`984 ms`** (`start`: `1927 ms`, `strict`: `1811 ms`, `stop`: `311 ms`) |
+| Worktree / DIRC v4 / SHA-256 support | Broken / silent degrade | **Fully supported** (safe `strict` fallback) | **Fully supported** (`resolveGitDir`, `DIRC` v4 fallback) |
+| Simultaneous multi-root repos | Single active root | **All workspace repos live** | **All repos live** (`repos` Map + `refreshBackgroundRepos`) |
+| `.intent/*.yaml` authoring | Plain text + no-op schema | **Bidirectional Designer + YAML LSP** | **Bidirectional Designer + hover/completion/def/CodeLens + `yamlValidation`** |
+| VS Code `Test Explorer` & `Comments` API | None | **Native policy tests, impact & waiver threads** | **Native Test Explorer + `addCoverage()` badges + `Comments API` threads** |
+| Largest single `src/` file | `1,130` lines | **≤ 350 lines** (after decomposition) | **`349` lines** (`controller.ts`; **0** of `191` files > `350`) |
+| Webview theme/keyboard/state persistence | Partial / hardcoded colors | **100% ThemeColor, ARIA & reload-safe** | **100% `media/webview.css`, zero `'unsafe-inline'`, ARIA & serializers** |

@@ -210,5 +210,23 @@ export function buildContractCoverageMatrix(input: {
       ...(nodeByFile.has(file) ? { archNode: nodeByFile.get(file) } : {})
     });
   }
+  const seenFiles = new Set(rows.map((r) => r.file));
+  for (const detail of input.traceDetails ?? []) {
+    if (seenFiles.has(detail.file)) continue;
+    seenFiles.add(detail.file);
+    const fileReqs = (input.traceDetails ?? [])
+      .filter((d) => d.file === detail.file)
+      .map((d) => d.requirement);
+    const fileTests = (input.traceDetails ?? [])
+      .filter((d) => d.file === detail.file)
+      .map((d) => `${d.file}:${d.testName}`);
+    rows.push({
+      file: detail.file,
+      requirements: [...new Set(fileReqs)],
+      tests: [...new Set(fileTests)],
+      waived: false,
+      ...(nodeByFile.has(detail.file) ? { archNode: nodeByFile.get(detail.file) } : {})
+    });
+  }
   return rows.sort((a, b) => a.file.localeCompare(b.file));
 }

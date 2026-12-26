@@ -9,7 +9,7 @@ export function buildCspMeta(cspSource: string, nonce: string): string {
     "default-src 'none'",
     `img-src ${cspSource} data:`,
     `font-src ${cspSource} data:`,
-    `style-src ${cspSource} 'unsafe-inline'`,
+    `style-src ${cspSource}`,
     `script-src 'nonce-${nonce}' ${cspSource}`
   ].join("; ");
   return `<meta http-equiv="Content-Security-Policy" content="${policy}">`;

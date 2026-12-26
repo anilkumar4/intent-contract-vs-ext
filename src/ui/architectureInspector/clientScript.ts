@@ -42,7 +42,9 @@ export const INSPECTOR_CLIENT_SCRIPT = `
 
       const applyTab = () => {
         document.querySelectorAll('#viewTabs .tab').forEach((btn) => {
-          btn.classList.toggle('active', btn.getAttribute('data-tab') === activeTab);
+          const isActive = btn.getAttribute('data-tab') === activeTab;
+          btn.classList.toggle('active', isActive);
+          btn.setAttribute('aria-selected', String(isActive));
         });
         ['drift', 'dsm', 'cycles', 'stale', 'debt'].forEach((name) => {
           document.getElementById('tab-' + name).classList.toggle('hidden', name !== activeTab);
@@ -64,8 +66,7 @@ export const INSPECTOR_CLIENT_SCRIPT = `
         const meta = el('p', 'Fan-In: ' + node.fanIn + ' | Fan-Out: ' + node.fanOut + ' | Coupling: ' + node.coupling + ' | Globs: ' + node.globs.join(', '));
         const inLine = el('p', 'Inbound: ' + (node.inbound.join(', ') || 'none'));
         const outLine = el('p', 'Outbound: ' + (node.outbound.join(', ') || 'none'));
-        const actions = el('div', undefined, 'row-actions');
-        actions.style.marginTop = '8px';
+        const actions = el('div', undefined, 'row-actions mt-8');
         const modBtn = el('button', '+ Add to Scope', 'btn btn-primary');
         modBtn.setAttribute('data-scope-node', node.id);
         modBtn.setAttribute('data-scope-mode', 'modify');

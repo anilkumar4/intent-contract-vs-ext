@@ -1,6 +1,6 @@
-import * as vscode from "vscode";
-import path from "node:path";
 import fs from "node:fs/promises";
+import path from "node:path";
+import * as vscode from "vscode";
 import picomatch from "picomatch";
 
 const DEFAULT_EXCLUDED_DIRS = new Set([
@@ -25,11 +25,37 @@ export interface ScopedWatcherOptions {
   onEvent: () => void;
 }
 
+async function isDirectoryUri(uri: vscode.Uri): Promise<boolean> {
+  if (typeof vscode.workspace.fs?.stat === "function") {
+    try {
+      const stat = await vscode.workspace.fs.stat(uri);
+      return (stat.type & vscode.FileType.Directory) !== 0;
+    } catch {
+      return false;
+    }
+  }
+  return fs.stat(uri.fsPath).then((s) => s.isDirectory(), () => false);
+}
+
+async function listTopLevelDirectories(folderUri: vscode.Uri): Promise<string[]> {
+  if (typeof vscode.workspace.fs?.readDirectory === "function") {
+    try {
+      const entries = await vscode.workspace.fs.readDirectory(folderUri);
+      return entries
+        .filter(([, type]) => (type & vscode.FileType.Directory) !== 0)
+        .map(([name]) => name);
+    } catch {
+      return [];
+    }
+  }
+  return fs.readdir(folderUri.fsPath, { withFileTypes: true })
+    .then((entries) => entries.filter((e) => e.isDirectory()).map((e) => e.name), () => []);
+}
+
 /**
  * Creates OS-level scoped file watchers per workspace folder that skip heavy
- * ignored directories (.git, node_modules, dist, out, build, coverage, .vscode-test)
- * and directories matched by `files.watcherExclude`, while dynamically watching
- * newly created top-level directories.
+ * ignored directories and `files.watcherExclude`, using `vscode.workspace.fs`
+ * when available for full VS Code host compatibility.
  */
 export function createScopedWorkspaceWatcher(options: ScopedWatcherOptions): vscode.Disposable {
   const disposables: vscode.Disposable[] = [];
@@ -44,13 +70,15 @@ export function createScopedWorkspaceWatcher(options: ScopedWatcherOptions): vsc
       if (isExcludedNestedPath(folder, uri) || options.isIgnored(uri)) return;
       options.onEvent();
     };
-    const composite = vscode.Disposable.from(
-      watcher,
-      watcher.onDidCreate(fire),
-      watcher.onDidChange(fire),
-      watcher.onDidDelete(fire)
+    dirWatchers.set(
+      key,
+      vscode.Disposable.from(
+        watcher,
+        watcher.onDidCreate(fire),
+        watcher.onDidChange(fire),
+        watcher.onDidDelete(fire)
+      )
     );
-    dirWatchers.set(key, composite);
   };
 
   const attachFolder = (folder: vscode.WorkspaceFolder): void => {
@@ -58,31 +86,24 @@ export function createScopedWorkspaceWatcher(options: ScopedWatcherOptions): vsc
     const rootWatcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(folder, "*"));
     const onRootCreate = (uri: vscode.Uri): void => {
       const name = path.basename(uri.fsPath);
-      void fs.stat(uri.fsPath).then((stat) => {
-        if (stat.isDirectory()) {
-          attachDirWatcher(folder, name);
-        }
-      }).catch(() => {});
+      void isDirectoryUri(uri).then((isDir) => {
+        if (isDir) attachDirWatcher(folder, name);
+      });
       if (!options.isIgnored(uri)) options.onEvent();
     };
     const onRootChangeOrDelete = (uri: vscode.Uri): void => {
       if (!options.isIgnored(uri)) options.onEvent();
     };
-    const localDisposables = [
+    folderWatchers.set(folder.uri.fsPath, [
       rootWatcher,
       rootWatcher.onDidCreate(onRootCreate),
       rootWatcher.onDidChange(onRootChangeOrDelete),
       rootWatcher.onDidDelete(onRootChangeOrDelete)
-    ];
-    folderWatchers.set(folder.uri.fsPath, localDisposables);
+    ]);
 
-    void fs.readdir(folder.uri.fsPath, { withFileTypes: true }).then((entries) => {
-      for (const entry of entries) {
-        if (entry.isDirectory()) {
-          attachDirWatcher(folder, entry.name);
-        }
-      }
-    }).catch(() => {});
+    void listTopLevelDirectories(folder.uri).then((dirs) => {
+      for (const name of dirs) attachDirWatcher(folder, name);
+    });
   };
 
   const detachFolder = (folderPath: string): void => {
@@ -100,10 +121,7 @@ export function createScopedWorkspaceWatcher(options: ScopedWatcherOptions): vsc
     }
   };
 
-  for (const folder of vscode.workspace.workspaceFolders ?? []) {
-    attachFolder(folder);
-  }
-
+  for (const folder of vscode.workspace.workspaceFolders ?? []) attachFolder(folder);
   disposables.push(
     vscode.workspace.onDidChangeWorkspaceFolders((event) => {
       for (const removed of event.removed) detachFolder(removed.uri.fsPath);

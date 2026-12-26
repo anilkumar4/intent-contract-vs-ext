@@ -235,7 +235,7 @@
     "requirements": {
       "type": "array",
       "items": { "type": "string", "minLength": 1 },
-      "description": "Optional requirement IDs/tags verified against test titles."
+      "description": "Optional requirement IDs/tags verified via AST inside non-skipped tests containing real assertions (e.g. @req annotations or test block tags)."
     },
     "allow_exceptions": {
       "type": "boolean",

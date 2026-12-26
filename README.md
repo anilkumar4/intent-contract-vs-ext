@@ -69,8 +69,8 @@ The extension host must support the VS Code `extensionHost` debug configuration.
 - **3-Tier Monotonic Policy Engine**: Layer Tier 1 (`.intent/policy.yaml` — Architect), Tier 2 (`.intent/qa.yaml` — QA/Tester), and Tier 3 (`.intent/*.yaml` — Developer task contract). Downstream tiers can only tighten rules, never loosen them.
 - **Full-Repo Architecture Audit & Brownfield Debt Ratchet**: Run `intent-contract audit` across all tracked files for layer violations, transitive forbidden edges, Tarjan SCC cycles, public-API bypasses, fan-out limits, and stale diagram edges. Freeze legacy debt in `.intent/arch-debt.json`.
 - **Reverse Architecture Diagram Generator**: Run `intent-contract arch init` (or **Generate Architecture Diagram from Code**) to emit Mermaid `.mmd` or Draw.io `.drawio` diagrams deterministically from real imports (JS/TS, Python, Go, Java, Kotlin, C#, Rust).
-- **Developer Cockpit**: 4-view sidebar (**Active Session & Scope**, **Findings** with file/severity/detector/persona grouping & filtering, **Waivers & Debt**, **Architecture & QA Pulse**), Explorer badges (`RO`, `RO!`, `MOD`, `OUT`, `HR`), inline gutter bars, surgical **Revert Hunk** & AST-level **Restore Symbol**, baseline **Checkpoints**, **SCM Pre-Commit Check**, **PR Contract Summary**, **Visual Builder v2** (Preset Gallery, Auto-Scope, Impact Preview), **Architecture Inspector v2** (DSM, Cycles, Stale Edges, Debt Burn-Down), **Mission Control v2** (trend sparkline, **QA Integrity Panel**), and runtime feature-detected **`@intent` Chat Participant** / LM tools.
-- **Multi-Language QA Integrity Suite**: Zero-dependency support for JS/TS (TypeScript Compiler API), Python, Go, Java, Kotlin, C#, and Rust — plus optional local `web-tree-sitter` `.wasm` grammar loading via `intentContract.treeSitterWasmDir`. Catches runner sabotage, lowered coverage thresholds, conditional assertions, swallowed exceptions, unawaited async assertions, SUT mocking, flaky-masking inflation, assertion dilution, and import-scoped expected-value edits.
+- **Developer Cockpit & IDE-Native UX**: 4-view sidebar (**Active Session & Scope**, **Findings** with file/severity/detector/persona grouping & filtering, **Waivers & Debt**, **Architecture & QA Pulse**), simultaneous multi-root background checks, bidirectional **`CustomTextEditorProvider`** visual YAML designer (`intentContract.yamlDesigner`), inline **`Comments API`** waiver threads, **VS Code Test Explorer** integration with LCOV/Cobertura **coverage badges** (`TestRun.addCoverage()`), Explorer badges (`RO`, `RO!`, `MOD`, `OUT`, `HR`), inline gutter bars, surgical **Revert Hunk** & AST-level **Restore Symbol**, baseline **Checkpoints**, **SCM Pre-Commit Check**, **PR Contract Summary**, **Visual Builder v2** (Preset Gallery, Auto-Scope, Impact Preview), **Architecture Inspector v2** (DSM, Cycles, Stale Edges, Debt Burn-Down), **Mission Control v2** (trend sparkline, **QA Integrity Panel**, **Contract Coverage Matrix**), shared ThemeColor CSS (`media/webview.css`) with strict CSP (zero `'unsafe-inline'`), ARIA accessibility, `l10n` bundle, and runtime feature-detected **`@intent` Chat Participant** / LM tools.
+- **Multi-Language QA Integrity Suite**: Zero-dependency support for JS/TS (TypeScript Compiler API), Python, Go, Java, Kotlin, C#, and Rust — plus bundled pure-WASM `web-tree-sitter` runtime (`dist/web-tree-sitter.wasm`) with offline `intent-contract grammars status|install --from <dir>` loading for local `.wasm` grammar packs (`intentContract.treeSitterWasmDir`). Catches runner sabotage, lowered coverage thresholds, conditional assertions, swallowed exceptions, unawaited async assertions, SUT mocking, flaky-masking inflation, assertion dilution, and import-scoped expected-value edits. Includes **flaky-test quarantine ledger** (`.intent/quarantine.yaml`), **mutation-score ingestion** (Stryker / `mutmut` / `pitest`), **AST-verified `@req` traceability**, **Contract Coverage Matrix**, and **real binary SQLite 3 / Apache Parquet** drift history export (pure-WASM `sql.js` + pure-JS `hyparquet-writer`, zero native C++ addons).
 - **Ambient In-Editor CodeLens**: Shows non-intrusive status indicators at line 1 of files during active sessions (`🛡️ Intent: In-Scope`, `🔒 Intent: Read-Only`, `⚠️ Intent: Out of Scope`) with 1-click quick actions.
 - **In-Editor Scope Helpers**: Right-click context actions (`Add Symbol to Active Scope`, `Add File to Active Scope`, `Mark File as Read-Only`) with live Git baseline synchronization.
 - **Dynamic Agent Prompt Hot-Sync**: Automatically injects active contract constraints into Cursor, Claude Code, GitHub Copilot, and Google Antigravity rule files during active sessions.
@@ -91,22 +91,29 @@ The **Intent Contract** sidebar groups findings by file, severity, detector, or 
 
 ## CLI and MCP
 
-The build produces `dist/cli.js` and `dist/mcp-server.js` alongside the VS Code extension bundle. The CLI does not require an active extension session when a Git base and contract are supplied. Run from the repository root:
+The build produces `dist/cli.js` and `dist/mcp-server.js` alongside the VS Code extension bundle (plus bundled pure-WASM assets `dist/web-tree-sitter.wasm` and `dist/sql-wasm.wasm`, and offline `media/mermaid.min.js`). All **23 CLI commands** (+ `--version`/`-v` and global `--workspace <repo-path>`):
 
+    node dist/cli.js init [<name>]
+    node dist/cli.js status [--format text|json]
     node dist/cli.js start default [--force]
-    node dist/cli.js check [--base origin/main] [--contract .intent/default.yaml] [--format text|json|github|sarif]
-    node dist/cli.js check --index
-    node dist/cli.js check --revision <local-commit-sha>
-    node dist/cli.js check-path <file> [--format json]
+    node dist/cli.js check [--base origin/main] [--contract .intent/default.yaml] [--format text|json|github|sarif] [--index | --revision <sha>] [--explain]
+    node dist/cli.js simulate [--policy .intent/policy.yaml] [--since <timespec>] [--limit <n>] [--format text|json]
     node dist/cli.js audit [--policy .intent/policy.yaml] [--save-baseline .intent/arch-debt.json] [--format text|json|sarif]
     node dist/cli.js arch init [--format mermaid|drawio] [--depth 2] [--output docs/architecture.mmd]
+    node dist/cli.js report [--output <path>] [--badge <path>] [--pr-comment <path>] [--sign-key <ed25519.pem>]
+    node dist/cli.js report --verify <receipt.json> [--public-key <pub.pem>] [--allow-self-signed]
+    node dist/cli.js history [--limit <n>] [--format text|json] [--export json|csv|sql|sqlite|parquet [--output <path>]]
+    node dist/cli.js grammars <status|install --from <dir>> [--format text|json]
+    node dist/cli.js quarantine [--file .intent/quarantine.yaml] [--format text|json]
+    node dist/cli.js mutation --report <path> [--min-kill-rate <pct>] [--format text|json]
     node dist/cli.js verify-tests --baseline <report> --current <report> [--min-coverage <pct>] [--format text|json]
     node dist/cli.js test-policy [.intent/policy.test.yaml] [--format text|json]
+    node dist/cli.js check-path <file> [--strict] [--format json]
+    node dist/cli.js waive <finding-id> --reason <text> [--ticket <id>] [--approver <owner>] [--ttl <hours>] [--emergency]
+    node dist/cli.js revoke-waiver <finding-id>
+    node dist/cli.js mcp
     node dist/cli.js checkpoint <save|list|rollback> [name]
-    node dist/cli.js report [--output <path>] [--badge <path>] [--pr-comment <path>] [--sign-key <ed25519.pem>]
-    node dist/cli.js report --verify <receipt.json> [--public-key <pub.pem>]
-    node dist/cli.js history [--format text|json]
-    node dist/cli.js revert src/example.ts
+    node dist/cli.js revert <file>
     node dist/cli.js hook install
     node dist/cli.js guide
     node dist/cli.js stop
@@ -115,7 +122,7 @@ The CLI reads the contract from the same policy tree it checks: the selected `--
 
 When running in GitHub Actions CI workflows, setting `$GITHUB_STEP_SUMMARY` automatically causes both `intent-contract check` and `intent-contract report` to render rich Markdown compliance scorecards and violation tables directly in the GitHub Actions run summary tab.
 
-The MCP server uses JSON-RPC over stdio and exposes `get_active_contract`, `verify_intent_contract`, `get_remediation_instructions`, `revert_out_of_scope_files`, `self_heal_contract`, and `start_intent_contract`.
+The MCP server uses JSON-RPC 2.0 (`2024-11-05` and `2025-03-26`) over stdio, exposes `roots/list`, `resources` (`intent://active-contract`, `intent://violations`), `prompts` (`safe_refactor`, `self_heal`), and all **11 tools**: `get_active_contract`, `verify_intent_contract`, `revert_out_of_scope_files` (with `dryRun`), `start_intent_contract`, `get_remediation_instructions`, `self_heal_contract`, `check_path`, `audit_architecture`, `restore_symbol`, `get_qa_impact`, and `checkpoint`.
 
 ## Development checks
 

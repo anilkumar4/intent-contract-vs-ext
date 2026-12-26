@@ -2,73 +2,168 @@
   --ic-bg: var(--vscode-editor-background);
   --ic-fg: var(--vscode-editor-foreground);
   --ic-muted: var(--vscode-descriptionForeground);
-  --ic-border: var(--vscode-panel-border, rgba(128, 128, 128, 0.35));
-  --ic-card: var(--vscode-sideBar-background, rgba(128, 128, 128, 0.08));
+  --ic-border: var(--vscode-widget-border, var(--vscode-panel-border));
+  --ic-card: var(--vscode-editorWidget-background, var(--vscode-sideBar-background));
   --ic-accent: var(--vscode-button-background);
+  --ic-accent-hover: var(--vscode-button-hoverBackground);
   --ic-accent-fg: var(--vscode-button-foreground);
-  --ic-error: var(--vscode-errorForeground);
-  --ic-warn: var(--vscode-editorWarning-foreground);
+  --ic-sec-bg: var(--vscode-button-secondaryBackground);
+  --ic-sec-fg: var(--vscode-button-secondaryForeground);
+  --ic-link: var(--vscode-textLink-foreground);
+  --ic-success: var(--vscode-testing-iconPassed, var(--vscode-terminal-ansiGreen));
+  --ic-warn: var(--vscode-editorWarning-foreground, var(--vscode-list-warningForeground));
+  --ic-error: var(--vscode-errorForeground, var(--vscode-testing-iconFailed));
+  --ic-badge-bg: var(--vscode-badge-background);
+  --ic-badge-fg: var(--vscode-badge-foreground);
+  --ic-hover: var(--vscode-toolbar-hoverBackground);
+  --ic-danger-bg: var(--vscode-inputValidation-errorBackground);
+  --ic-info-bg: var(--vscode-inputValidation-infoBackground);
+  --ic-warn-bg: var(--vscode-inputValidation-warningBackground);
 }
 
-.ic-shell {
+* { box-sizing: border-box; }
+
+body, .ic-shell {
   font-family: var(--vscode-font-family);
+  font-size: var(--vscode-font-size);
   color: var(--ic-fg);
   background: var(--ic-bg);
-  padding: 16px;
-  line-height: 1.45;
+  margin: 0;
+  padding: 20px;
+  line-height: 1.5;
 }
 
-.ic-card {
+.ic-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  border-bottom: 1px solid var(--ic-border);
+  padding-bottom: 14px;
+  margin-bottom: 18px;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.ic-header h1 { margin: 0 0 4px 0; font-size: 20px; font-weight: 600; }
+.ic-header p { margin: 0; color: var(--ic-muted); font-size: 12px; }
+.ic-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+
+.ic-card, .card, .panel-section {
   background: var(--ic-card);
   border: 1px solid var(--ic-border);
   border-radius: 6px;
-  padding: 12px 14px;
-  margin-bottom: 12px;
+  padding: 14px;
+  margin-bottom: 14px;
 }
 
-.ic-field {
+.ic-field, .form-group {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  margin-bottom: 10px;
+  margin-bottom: 16px;
 }
+.ic-field label, .form-group label { font-size: 13px; font-weight: 600; color: var(--ic-fg); }
+.hint, .card-hint { font-size: 11px; color: var(--ic-muted); }
 
-.ic-field label {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--ic-muted);
-}
-
-.ic-field input,
-.ic-field textarea,
-.ic-field select {
+.ic-field input, .ic-field textarea, .ic-field select,
+input[type="text"], textarea, select {
+  width: 100%;
   background: var(--vscode-input-background);
   color: var(--vscode-input-foreground);
   border: 1px solid var(--vscode-input-border, var(--ic-border));
   border-radius: 4px;
-  padding: 6px 8px;
-  font-family: var(--vscode-editor-font-family);
+  padding: 7px 10px;
+  font-family: var(--vscode-font-family);
   font-size: 12px;
 }
+textarea { min-height: 64px; resize: vertical; }
 
-.ic-btn {
+.ic-btn, .btn {
   background: var(--ic-accent);
   color: var(--ic-accent-fg);
-  border: none;
+  border: 1px solid transparent;
   border-radius: 4px;
   padding: 6px 12px;
   cursor: pointer;
   font-size: 12px;
+  font-family: inherit;
+}
+.ic-btn:hover, .btn-primary:hover { background: var(--ic-accent-hover); }
+.ic-btn-secondary, .btn-secondary { background: var(--ic-sec-bg); color: var(--ic-sec-fg); border-color: var(--ic-border); }
+.btn-danger { background: var(--ic-danger-bg); color: var(--ic-error); border-color: var(--ic-error); }
+.btn-sm { padding: 2px 7px; font-size: 11px; }
+.btn-ghost { background: var(--ic-card); color: var(--ic-fg); border-color: var(--ic-border); }
+.btn-ghost:hover { background: var(--ic-hover); }
+
+.ic-btn:focus-visible, .btn:focus-visible, .tab:focus-visible, .badge-btn:focus-visible, .preset-card:focus-visible {
+  outline: 2px solid var(--vscode-focusBorder);
+  outline-offset: 2px;
 }
 
-.ic-btn-secondary {
-  background: var(--vscode-button-secondaryBackground);
-  color: var(--vscode-button-secondaryForeground);
-}
+.ic-sr-live { position: relative; font-size: 12px; color: var(--ic-muted); margin-top: 6px; }
+.hidden { display: none !important; }
+.mt-8 { margin-top: 8px; }
+.mt-12 { margin-top: 12px; }
+.mb-12 { margin-bottom: 12px; }
 
-.ic-sr-live {
-  position: relative;
-  font-size: 12px;
-  color: var(--ic-muted);
-  margin-top: 6px;
-}
+.badge { display: inline-block; padding: 2px 8px; border-radius: 12px; font-size: 11px; font-weight: 600; background: var(--ic-badge-bg); color: var(--ic-badge-fg); }
+.badge-success { color: var(--ic-success); border: 1px solid var(--ic-success); background: transparent; }
+.badge-danger { color: var(--ic-error); border: 1px solid var(--ic-error); background: var(--ic-danger-bg); }
+.badge-muted { color: var(--ic-muted); border: 1px solid var(--ic-border); background: var(--ic-card); }
+.badge-cycle { color: var(--ic-error); border: 1px solid var(--ic-error); background: var(--ic-danger-bg); margin-left: 6px; }
+
+.grid-scorecards, .scorecards { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin-bottom: 16px; }
+.card-title { font-size: 10px; text-transform: uppercase; letter-spacing: 0.5px; color: var(--ic-muted); margin-bottom: 4px; }
+.card-value { font-size: 19px; font-weight: 700; }
+.pass, .impact-ok { color: var(--ic-success); }
+.fail, .impact-err { color: var(--ic-error); }
+.warn, .impact-warn { color: var(--ic-warn); }
+
+.section-title { font-size: 14px; font-weight: 600; margin: 16px 0 8px 0; }
+.findings-table, table { width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 8px; }
+th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--ic-border); vertical-align: top; }
+th { color: var(--ic-muted); font-size: 11px; text-transform: uppercase; }
+.findings-table tbody tr { cursor: pointer; }
+.findings-table tbody tr:hover { background: var(--ic-hover); }
+
+.empty-state { padding: 24px; text-align: center; color: var(--ic-muted); background: var(--ic-card); border: 1px dashed var(--ic-border); border-radius: 6px; }
+.sparkline-box { background: var(--ic-card); border: 1px solid var(--ic-border); border-radius: 6px; padding: 12px 14px; margin-bottom: 16px; display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.sparkline-line { fill: none; stroke-width: 2; }
+.sparkline-ok { stroke: var(--ic-success); }
+.sparkline-fail { stroke: var(--ic-error); }
+
+.tabs { display: flex; gap: 6px; margin-bottom: 14px; border-bottom: 1px solid var(--ic-border); padding-bottom: 8px; flex-wrap: wrap; }
+.tab { padding: 5px 12px; border-radius: 4px; border: 1px solid transparent; cursor: pointer; background: transparent; color: var(--ic-fg); font-size: 12px; }
+.tab.active { background: var(--ic-accent); color: var(--ic-accent-fg); }
+
+.diagram-container { background: var(--ic-bg); border: 1px solid var(--ic-border); border-radius: 6px; padding: 16px; overflow: auto; max-height: 480px; min-height: 180px; display: flex; justify-content: flex-start; align-items: flex-start; }
+.diagram-canvas { transform-origin: top left; transition: transform 0.15s ease; }
+.dsm-cell { text-align: center; font-weight: 700; min-width: 34px; }
+.dsm-allowed { background: var(--ic-info-bg); color: var(--ic-success); }
+.dsm-violation { background: var(--ic-danger-bg); color: var(--ic-error); }
+.dsm-self { opacity: 0.35; }
+
+.callout { padding: 10px 14px; border-radius: 6px; background: var(--ic-card); border-left: 4px solid var(--ic-accent); margin-bottom: 12px; font-size: 12px; }
+.callout-warning { border-left-color: var(--ic-error); background: var(--ic-danger-bg); }
+.callout-success { border-left-color: var(--ic-success); background: var(--ic-info-bg); }
+.drawer { background: var(--ic-bg); border: 1px solid var(--ic-accent); border-radius: 6px; padding: 14px; margin-top: 12px; }
+.row-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.flex-between { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+
+.badge-bar { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; align-items: center; }
+.badge-btn { background: var(--ic-card); border: 1px solid var(--ic-border); color: var(--ic-fg); padding: 3px 8px; border-radius: 12px; font-size: 11px; cursor: pointer; }
+.badge-btn:hover { background: var(--ic-hover); }
+.checkbox-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px; background: var(--ic-card); padding: 14px; border-radius: 6px; border: 1px solid var(--ic-border); }
+.checkbox-item { display: flex; align-items: flex-start; gap: 8px; font-size: 12px; }
+.checkbox-label strong { display: block; font-size: 12px; }
+.checkbox-label span { color: var(--ic-muted); font-size: 11px; }
+.node-cards-grid, .preset-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; margin-top: 8px; }
+.node-card, .preset-card { background: var(--ic-card); border: 1px solid var(--ic-border); border-radius: 6px; padding: 10px 12px; color: var(--ic-fg); font-family: inherit; text-align: left; }
+.preset-card { cursor: pointer; }
+.preset-card:hover { border-color: var(--ic-link); }
+.node-card-title, .preset-card strong { display: block; font-weight: 600; font-size: 12px; color: var(--ic-link); margin-bottom: 3px; }
+.node-card-paths, .preset-card span { display: block; font-size: 11px; color: var(--ic-muted); word-break: break-all; }
+.notice-box { padding: 10px 12px; border-radius: 6px; margin-bottom: 14px; font-size: 12px; background: var(--ic-card); border-left: 4px solid var(--ic-link); }
+.notice-error { border-left-color: var(--ic-error); background: var(--ic-danger-bg); }
+.impact-box { margin-top: 10px; padding: 10px 12px; border-radius: 6px; background: var(--ic-card); border: 1px solid var(--ic-border); font-size: 12px; }
+.scroll-x { overflow: auto; margin-top: 8px; }
+.fw-600 { font-weight: 600; }

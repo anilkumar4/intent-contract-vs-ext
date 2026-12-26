@@ -3,6 +3,7 @@ import * as vscode from "vscode";
 import { freezeDebtEntry } from "../../architecture/graphAnalysis";
 import type { ArchitectureViolation } from "../../detectors/architectureDrift";
 import { addPathPatternToScope } from "../scopeHelpers";
+import { sharedStylesheetUri } from "../webview/shared";
 import { renderInspectorShellHtml } from "./html";
 import { buildInspectorPayload, type ArchitectureInspectorContext } from "./payload";
 
@@ -174,7 +175,10 @@ export class ArchitectureInspectorPanel {
       const mermaidUri = this.panel.webview.asWebviewUri(
         vscode.Uri.joinPath(this.extensionUri, "media", "mermaid.min.js")
       );
-      this.panel.webview.html = renderInspectorShellHtml(this.panel.webview.cspSource ?? "", String(mermaidUri), payload);
+      const cssUri = typeof this.panel.webview.asWebviewUri === "function"
+        ? String(sharedStylesheetUri(this.panel.webview, this.extensionUri))
+        : "";
+      this.panel.webview.html = renderInspectorShellHtml(this.panel.webview.cspSource ?? "", cssUri, String(mermaidUri), payload);
       return;
     }
     await this.panel.webview.postMessage({ type: "updateState", payload });

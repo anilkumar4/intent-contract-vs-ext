@@ -5,6 +5,8 @@ import type { Contract } from "../contract/schema";
 import type { ArchitectureAnalysis } from "../detectors/architectureDrift";
 import type { FileChange } from "../detectors/types";
 import { runPolicyTestFile } from "../qa/policyTest";
+import { parseTestReportFile } from "../qa/reportDelta";
+import { collectRepoTestSources } from "../qa/repoTestScanner";
 import { analyzeTestImpact } from "../qa/testImpact";
 import { checkRequirementTraceabilityAsync } from "../qa/traceability";
 
@@ -15,7 +17,12 @@ export interface TestingControllerContext {
   getArchitectureAnalysis: () => ArchitectureAnalysis | undefined;
 }
 
-const TEST_EXTENSIONS = /\.(?:test|spec)\.[a-z0-9]+$|(?:^|\/)test_.+\.py$|_test\.(?:py|go)$|(?:Test|Tests)\.(?:java|kt|cs)$/i;
+const COVERAGE_REPORT_CANDIDATES = [
+  "coverage/lcov.info",
+  "lcov.info",
+  "coverage/cobertura-coverage.xml",
+  "coverage.xml"
+];
 
 export class IntentTestingController implements vscode.Disposable {
   private readonly controller: vscode.TestController | undefined;
@@ -51,7 +58,6 @@ export class IntentTestingController implements vscode.Disposable {
     const root = this.ctx.getRoot();
     if (!root) return;
 
-    // Discover policy self-test cases
     const fixturePath = path.join(root, ".intent", "policy.test.yaml");
     let policyGroup: vscode.TestItem;
     try {
@@ -73,24 +79,21 @@ export class IntentTestingController implements vscode.Disposable {
     items.add(impactGroup);
     items.add(reqGroup);
 
-    // Discover modified production files for impact check
     const impact = analyzeTestImpact(this.ctx.getChanges(), false, {
       fileEdges: this.ctx.getArchitectureAnalysis()?.fileEdges
     });
     for (const prodFile of impact.report.modifiedProductionFiles) {
-      const child = this.controller.createTestItem(
-        `impact:${prodFile}`,
-        prodFile,
-        vscode.Uri.file(path.join(root, ...prodFile.split("/")))
+      impactGroup.children.add(
+        this.controller.createTestItem(
+          `impact:${prodFile}`,
+          prodFile,
+          vscode.Uri.file(path.join(root, ...prodFile.split("/")))
+        )
       );
-      impactGroup.children.add(child);
     }
 
-    // Discover contract requirements
-    const requirements = this.ctx.getContract()?.requirements ?? [];
-    for (const req of requirements) {
-      const child = this.controller.createTestItem(`req:${req}`, req);
-      reqGroup.children.add(child);
+    for (const req of this.ctx.getContract()?.requirements ?? []) {
+      reqGroup.children.add(this.controller.createTestItem(`req:${req}`, req));
     }
   }
 
@@ -118,11 +121,8 @@ export class IntentTestingController implements vscode.Disposable {
             const child = this.controller.createTestItem(`policy:${testCase.name}`, testCase.name);
             policyItem.children.add(child);
             run.started(child);
-            if (testCase.passed) {
-              run.passed(child);
-            } else {
-              run.failed(child, new vscode.TestMessage(testCase.reason ?? `Expected ${testCase.expected}, got ${testCase.actual}.`));
-            }
+            if (testCase.passed) run.passed(child);
+            else run.failed(child, new vscode.TestMessage(testCase.reason ?? `Expected ${testCase.expected}, got ${testCase.actual}.`));
           }
           if (suite.passed) run.passed(policyItem);
           else run.failed(policyItem, new vscode.TestMessage(`${suite.failedCount}/${suite.total} policy self-test(s) failed.`));
@@ -145,19 +145,16 @@ export class IntentTestingController implements vscode.Disposable {
           if (!wantsAll && !selected.has("intent:impact") && !selected.has(child.id)) return;
           const file = child.id.slice("impact:".length);
           run.started(child);
-          if (untested.has(file)) {
-            run.failed(child, new vscode.TestMessage(`Production file "${file}" changed without an impacted test update.`));
-          } else {
-            run.passed(child);
-          }
+          if (untested.has(file)) run.failed(child, new vscode.TestMessage(`Production file "${file}" changed without an impacted test update.`));
+          else run.passed(child);
         });
       }
 
-      // 3. Requirement Traceability (AST-verified non-skipped tests with assertions)
+      // 3. AST-verified Requirement Traceability
       const reqGroup = this.controller.items.get("intent:requirements");
       const reqs = this.ctx.getContract()?.requirements ?? [];
       if (reqGroup && reqs.length > 0 && !token.isCancellationRequested && (wantsAll || selected.has("intent:requirements") || [...selected].some((id) => id.startsWith("req:")))) {
-        const testSources = await collectTestSources(root, this.ctx.getChanges());
+        const testSources = await collectRepoTestSources(root, this.ctx.getChanges());
         const trace = await checkRequirementTraceabilityAsync(reqs, testSources);
         const matchedSet = new Set(trace.matched);
         reqGroup.children.forEach((child) => {
@@ -165,54 +162,49 @@ export class IntentTestingController implements vscode.Disposable {
           if (!wantsAll && !selected.has("intent:requirements") && !selected.has(child.id)) return;
           const req = child.id.slice("req:".length);
           run.started(child);
-          if (matchedSet.has(req)) {
-            run.passed(child);
-          } else {
-            run.failed(child, new vscode.TestMessage(`Requirement "${req}" has no non-skipped test with real assertions referencing it.`));
-          }
+          if (matchedSet.has(req)) run.passed(child);
+          else run.failed(child, new vscode.TestMessage(`Requirement "${req}" has no non-skipped test with real assertions referencing it.`));
         });
       }
+
+      // 4. Attach Test Explorer coverage badges when a local LCOV/Cobertura report exists (VS Code >= 1.88).
+      await attachCoverageBadges(root, run);
     } finally {
       run.end();
     }
   }
 
   public dispose(): void {
-    while (this.disposables.length > 0) {
-      this.disposables.pop()?.dispose();
-    }
+    while (this.disposables.length > 0) this.disposables.pop()?.dispose();
   }
 }
 
-async function collectTestSources(root: string, changes: FileChange[]): Promise<Array<{ file: string; content: string }>> {
-  const seen = new Map<string, string>();
-  for (const change of changes) {
-    if (change.status === "D") continue;
-    const rel = (change.newFile ?? change.file).replace(/\\/g, "/");
-    if (!TEST_EXTENSIONS.test(rel) || !change.afterContent) continue;
-    seen.set(rel, change.afterContent);
-  }
-  const scanDir = async (dir: string, depth: number): Promise<void> => {
-    if (depth > 4) return;
-    let entries: import("node:fs").Dirent[];
-    try {
-      entries = await fs.readdir(dir, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    for (const entry of entries) {
-      if (["node_modules", ".git", "dist", "out", "build", "coverage"].includes(entry.name)) continue;
-      const full = path.join(dir, entry.name);
-      if (entry.isDirectory()) {
-        await scanDir(full, depth + 1);
-      } else if (entry.isFile()) {
-        const rel = path.relative(root, full).replace(/\\/g, "/");
-        if (!TEST_EXTENSIONS.test(rel) || seen.has(rel)) continue;
-        const content = await fs.readFile(full, "utf8").catch(() => undefined);
-        if (content !== undefined) seen.set(rel, content);
-      }
-    }
+async function attachCoverageBadges(root: string, run: vscode.TestRun): Promise<void> {
+  const runWithCov = run as vscode.TestRun & { addCoverage?: (coverage: unknown) => void };
+  const api = vscode as unknown as {
+    FileCoverage?: new (uri: vscode.Uri, statementCoverage: { covered: number; total: number }, branchCoverage?: { covered: number; total: number }) => unknown;
+    TestCoverageCount?: new (covered: number, total: number) => { covered: number; total: number };
   };
-  await scanDir(root, 0);
-  return [...seen.entries()].map(([file, content]) => ({ file, content }));
+  if (typeof runWithCov.addCoverage !== "function" || typeof api.FileCoverage !== "function" || typeof api.TestCoverageCount !== "function") {
+    return;
+  }
+  for (const rel of COVERAGE_REPORT_CANDIDATES) {
+    const abs = path.join(root, rel);
+    try {
+      await fs.access(abs);
+      const report = await parseTestReportFile(abs);
+      if (!report.files) continue;
+      for (const [file, data] of Object.entries(report.files)) {
+        const uri = path.isAbsolute(file) ? vscode.Uri.file(file) : vscode.Uri.file(path.join(root, ...file.split("/")));
+        const stmts = new api.TestCoverageCount(data.linesHit, Math.max(data.linesFound, data.linesHit));
+        const branches = data.branchesFound > 0
+          ? new api.TestCoverageCount(data.branchesHit, Math.max(data.branchesFound, data.branchesHit))
+          : undefined;
+        runWithCov.addCoverage(new api.FileCoverage(uri, stmts, branches));
+      }
+      return;
+    } catch {
+      continue;
+    }
+  }
 }
