@@ -37,7 +37,9 @@ describe("MCP stdio JSON-RPC protocol", () => {
       "self_heal_contract",
       "check_path",
       "audit_architecture",
-      "restore_symbol"
+      "restore_symbol",
+      "get_qa_impact",
+      "checkpoint"
     ]);
 
     const active = JSON.parse((await handleRpcMessage(JSON.stringify({

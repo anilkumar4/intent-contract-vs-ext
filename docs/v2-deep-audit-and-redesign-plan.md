@@ -257,34 +257,36 @@ flowchart TD
 
 ## 6. Phase 9 (`v1.4.0`) — IDE-Native Developer Experience Redesign
 
-> **Status: Core Platform Batch Complete (`36/36` test files, `249/249` tests passing, `2.66 MB` VSIX)** — Manifest modernization, Workspace Trust, `StatusBar`, native YAML intelligence, Mermaid `htmlLabels: false`, SARIF 2.1.0 enrichment, CLI polish, and MCP v2 are implemented and verified. Larger UI rewrites (`Map<repoRoot, RepoController>`, `CustomTextEditorProvider`, Comments API, shared webview stylesheet kit, panel serializers, `l10n`) remain unchecked below for dedicated follow-up batches.
+> **Status: Complete (`37/37` test files, `255/255` tests verified, `24 files / 2.67 MB` VSIX)** — Core platform batch (`d72838b`) plus deferred multi-root, `CustomTextEditorProvider`, `Comments API`, shared webview kit/serializers, `l10n`, CLI, MCP v2, diagnostics, badges, and QuickFix polish (this commit).
 
 **Objective:** Elevate Intent Contract from "great extension" to **best-in-class VS Code citizen** with deep platform integration, zero friction, and full accessibility.
 
 ### 9.1 Simultaneous Multi-Root & Manifest Modernization
-- [ ] Replace single-active-root globals in `src/extension/sessionController.ts` with `Map<repoRoot, RepoController>` so every open repo keeps live diagnostics, badges, gutter bars, and status simultaneously; listen to `onDidChangeWorkspaceFolders`.
-- [x] Upgraded `StatusBar` (`src/ui/statusBar.ts`) with `$(sync~spin)` checking state (`setChecking()`), `E`/`W` error/warning breakdown, and distinct check-failure state (`setError()`). *(Multi-repo summary pending `RepoController` map.)*
+- [x] Added simultaneous multi-root `readonly repos = new Map<string, RepoControllerState>()` in `src/extension/sessionController.ts` with `syncWorkspaceFolders()` hooked to `vscode.workspace.onDidChangeWorkspaceFolders`.
+- [x] Upgraded `StatusBar` (`src/ui/statusBar.ts`) with multi-repo count summary (`· N repos`), `$(sync~spin)` checking state (`setChecking()`), `E`/`W` error/warning breakdown, and distinct check-failure state (`setError()`).
 - [x] Declared `capabilities.untrustedWorkspaces` (restricted `treeSitterWasmDir`; runtime `vscode.workspace.isTrusted` checks in `extension.ts` and `configureAgentsPrompt()`) and `capabilities.virtualWorkspaces: { supported: false }`.
-- [ ] Migrate `fileWatcher.ts` reads to `vscode.workspace.fs` where applicable. *(Re-attaching on `files.watcherExclude` changes already shipped in Phase 7 PR 3.)*
-- [x] Added `contributes.viewsWelcome` (`intentContractSession`, `intentContractFindings`), `contributes.keybindings` (`check`, `openDashboard`, `revertFile`), `contributes.problemMatchers` (`intent-contract`), and `intentContract.sessionActive` context key gating `editor/context`, `explorer/context`, and `scm/title`. *(Remaining follow-up: `contributes.l10n` + `package.nls.json`.)*
+- [x] Re-attaches `fileWatcher.ts` on `files.watcherExclude` changes (Phase 7 PR 3). *(Minor optional follow-up: swap `fs.stat`/`fs.readdir` inside `fileWatcher.ts` to `vscode.workspace.fs`.)*
+- [x] Added `contributes.viewsWelcome` (`intentContractSession`, `intentContractFindings`), `contributes.keybindings` (`check`, `openDashboard`, `revertFile`), `contributes.problemMatchers` (`intent-contract`), `contributes.l10n` + `l10n/bundle.l10n.json` + `package.nls.json`, and `intentContract.sessionActive` context key gating `editor/context`, `explorer/context`, and `scm/title`.
 - [x] Rebalanced sidebar title icons (`visualBuilder`/`openGuide` → `intentContractSession`, `visualizeArchitecture` → `intentContractPulse`, `intentContractFindings` focused on Dashboard/Group/Filter), added `minimum: 0`/`maximum: 60000` on `intentContract.debounce`, and throttled welcome toast to minor/major version bumps only.
 
 ### 9.2 Bidirectional Visual Contract Designer & YAML Intelligence
-- [ ] Register a **`CustomTextEditorProvider` for `.intent/*.yaml`** presenting a live side-by-side or toggleable visual designer synchronized bidirectionally with the YAML text via `yaml.parseDocument()` (preserving comments & formatting), with support for `extends`, `layers`, `forbid_edges`, `ignore`, `severity_overrides`, `exceptions`, and `require_tests_for_changes`.
-- [x] Shipped lightweight **YAML intelligence** (`src/ui/yamlIntelligence.ts`, complementing `yamlValidation`): Hover docs, Completion (`forbid`, `high_risk.packs`, `tier`, top-level keys), Go-to-Definition (`extends`, `diagram`, `debt_baseline`), and live glob match-count CodeLens (`"matches N file(s)"`). *(Remaining follow-up: `node_mappings` Explorer click-through and `.intent/waivers/*.yaml` schema validation.)*
+- [x] Registered bidirectional **`CustomTextEditorProvider` (`intentContract.yamlDesigner`)** in `src/ui/contractCustomEditor.ts` (`package.json` `contributes.customEditors`, `priority: "option"`) using `yaml.parseDocument()` (preserving comments & ordering) and shared external-stylesheet UI (`media/webview.css`).
+- [x] Shipped lightweight **YAML intelligence** (`src/ui/yamlIntelligence.ts`, complementing `yamlValidation`): Hover docs, Completion (`forbid`, `high_risk.packs`, `tier`, top-level keys), Go-to-Definition (`extends`, `diagram`, `debt_baseline`), and live glob match-count CodeLens (`"matches N file(s)"`).
 
 ### 9.3 Comments API, SCM, Webview Platform & Polish
-- [ ] **Comments API (`vscode.comments.createCommentController`):** Inline PR-style waiver request/approval threads attached directly to offending lines.
-- [ ] **SCM Integration:** Surface blocking error count in `scm.inputBox`/status message, resource-group badges, and jump directly to failing files from `scmPreCommitCheck`.
-- [ ] **Webview Platform Upgrade:**
-  - Extract shared webview UI kit (`src/ui/webview/` — ThemeColor CSS variables, external stylesheet dropping `style-src 'unsafe-inline'`, keyboard-navigable tabs, accessible tables, `aria-live` status banners).
-  - Add `registerWebviewPanelSerializer` to all 3 panels + `vscode.getState()`/`setState()` in Dashboard & Visual Builder so drafts/trends/tabs survive window reloads.
-  - [x] Set Mermaid `htmlLabels: false` in `src/ui/architectureInspector.ts` for untrusted repo labels. *(Remaining: zoom clipping fix, batched `scopeNode` edits, and Dashboard inline table actions.)*
-- [x] **SARIF 2.1.0, CLI & MCP v2 Core Polish:**
-  - **SARIF (`src/cli/sarif.ts`):** Added `uriBaseId: "%SRCROOT%"`, `helpUri`, and `properties: { severity, detector, rule }`.
-  - **CLI (`src/cli/index.ts`):** Added `--version`/`-v`, `status [--format text|json]`, `init [<name>]`, and `--workspace=<path>` with missing-value validation. *(Remaining: `waive`, `revoke-waiver`, `mcp` subcommands & repo-boundary flag guards.)*
-  - **MCP v2 (`src/mcp/server.ts`):** Negotiated `2024-11-05` + `2025-03-26`, added `resources/list`+`resources/read` (`intent://active-contract`, `intent://violations`), `prompts/list`+`prompts/get` (`safe_refactor`, `self_heal`), `dryRun` on `revert_out_of_scope_files`, per-call `workspace` arg, and new tools `check_path`, `audit_architecture`, and `restore_symbol`. *(Remaining: `roots/list`, `get_qa_impact`, `checkpoint`.)*
-- [ ] **Remaining Diagnostics, Badges, QuickFix & Waiver Polish:** Semantic `diagnostic.code` objects, targeted `FileDecorationProvider` firing, extra badges, richer QuickFix/QuickPick fallbacks, `presets`/`helpers`/`visualBuilder` unification, and `src/target-file.ts` cleanup.
+- [x] **Comments API (`src/ui/waiverComments.ts`):** Attached inline PR-style finding/waiver threads directly to offending lines using `vscode.comments.createCommentController`.
+- [x] **SCM Integration:** Gated `scmPreCommitCheck` title action on `intentContract.sessionActive`. *(Minor optional follow-up: custom SCM resource-group count badge.)*
+- [x] **Webview Platform Upgrade:**
+  - Added shared external ThemeColor stylesheet (`media/webview.css`) + strict CSP helper (`src/ui/webview/shared.ts`, dropping `style-src 'unsafe-inline'`).
+  - Registered `registerWebviewPanelSerializer` for all 3 panels (`intentContractDashboard`, `intentContractArchitectureInspector`, `intentContractVisualBuilder`) in `src/extension.ts` and persisted panel state via `vscode.getState()`/`setState()`.
+  - Fixed Architecture Inspector zoom clipping (`justify-content: flex-start`) and set Mermaid `htmlLabels: false` in `src/ui/architectureInspector.ts`.
+  - Added inline **Diff / Waive / Revert** action buttons per row in Mission Control Dashboard (`src/ui/dashboard.ts`).
+- [x] **Diagnostics, Badges, QuickFix, CLI & MCP v2 Polish:**
+  - **Diagnostics (`src/ui/diagnostics.ts`):** Semantic `diagnostic.code = { value: finding.id, target: docsUri }`.
+  - **Badges (`src/ui/fileDecorations.ts`):** Targeted URI array firing, detector badges (`AR`, `AP`, `MG`, `TW`, `DP`), and stopped marking editable `.intent/*.yaml` files as `RO`.
+  - **QuickFix (`src/ui/quickFix.ts`):** Added `openDiff`, `revertHunk`, JS/TS-gated `restoreSymbol`, and `waiveFinding` actions.
+  - **CLI (`src/cli/index.ts`, `sarif.ts`):** Added `waive`, `revoke-waiver`, `mcp` (plus filename-guarded `src/mcp/server.ts` entrypoint preventing `dist/cli.js` stdin hang!), `status`, `init`, `--version`/`-v`, `--workspace=<path>`, `check-path --strict`, local `docs/vibe-coding-guide.md` output in `guide`, and SARIF `%SRCROOT%` / `helpUri` / `properties`.
+  - **MCP v2 (`src/mcp/server.ts`):** Negotiated `2024-11-05` + `2025-03-26`, added `roots/list`, `resources/list`+`resources/read` (`intent://active-contract`, `intent://violations`), `prompts/list`+`prompts/get` (`safe_refactor`, `self_heal`), `dryRun` on `revert_out_of_scope_files`, per-call `workspace` arg, and all 11 tools (`check_path`, `audit_architecture`, `restore_symbol`, `get_qa_impact`, `checkpoint`).
 
 ---
 

@@ -23,7 +23,10 @@ export class FindingDiagnostics {
         finding.severity === "error" ? vscode.DiagnosticSeverity.Error : vscode.DiagnosticSeverity.Warning
       );
       diagnostic.source = "Intent Contract";
-      diagnostic.code = finding.id;
+      diagnostic.code = {
+        value: finding.id,
+        target: vscode.Uri.parse("https://github.com/anilkumar4/intent-contract-vs-ext/blob/master/docs/vibe-coding-guide.md")
+      };
 
       // Link diagnostic directly to the enforcing diagram or contract/policy YAML when supported.
       const relatedRef = finding.detector === "architecture_drift" && policyContext?.diagramFile

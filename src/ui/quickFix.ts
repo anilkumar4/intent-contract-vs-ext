@@ -108,6 +108,42 @@ export class IntentContractCodeActionProvider implements vscode.CodeActionProvid
         archAction.diagnostics = [diag];
         actions.push(archAction);
       }
+
+      if (matched) {
+        const diffAction = new vscode.CodeAction(
+          `Intent Contract: Open baseline diff for "${relative}"`,
+          vscode.CodeActionKind.QuickFix
+        );
+        diffAction.command = { command: "intentContract.openDiff", title: "Open Diff", arguments: [matched] };
+        diffAction.diagnostics = [diag];
+        actions.push(diffAction);
+
+        const revertHunkAction = new vscode.CodeAction(
+          `Intent Contract: Revert hunk at line ${matched.line ?? 1}`,
+          vscode.CodeActionKind.QuickFix
+        );
+        revertHunkAction.command = { command: "intentContract.revertHunk", title: "Revert Hunk", arguments: [matched] };
+        revertHunkAction.diagnostics = [diag];
+        actions.push(revertHunkAction);
+
+        if (/\.(?:[mc]?[jt]sx?)$/i.test(relative)) {
+          const restoreSymAction = new vscode.CodeAction(
+            `Intent Contract: Restore symbol at line ${matched.line ?? 1}`,
+            vscode.CodeActionKind.QuickFix
+          );
+          restoreSymAction.command = { command: "intentContract.restoreSymbol", title: "Restore Symbol", arguments: [matched] };
+          restoreSymAction.diagnostics = [diag];
+          actions.push(restoreSymAction);
+        }
+
+        const waiveAction = new vscode.CodeAction(
+          `Intent Contract: Request waiver for finding`,
+          vscode.CodeActionKind.QuickFix
+        );
+        waiveAction.command = { command: "intentContract.waiveFinding", title: "Waive Finding", arguments: [matched] };
+        waiveAction.diagnostics = [diag];
+        actions.push(waiveAction);
+      }
     }
 
     return actions;

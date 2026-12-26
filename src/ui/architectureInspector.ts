@@ -399,7 +399,7 @@ export class ArchitectureInspectorPanel {
     .tab { padding: 5px 12px; border-radius: 4px; border: 1px solid transparent; cursor: pointer; background: transparent; color: var(--fg); font-size: 12px; }
     .tab.active { background: var(--accent); color: var(--accent-fg); }
     .panel-section { background: var(--card-bg); border: 1px solid var(--card-border); border-radius: 6px; padding: 16px; margin-bottom: 16px; }
-    .diagram-container { background: var(--bg); border: 1px solid var(--card-border); border-radius: 6px; padding: 16px; overflow: auto; max-height: 480px; min-height: 180px; display: flex; justify-content: center; align-items: flex-start; }
+    .diagram-container { background: var(--bg); border: 1px solid var(--card-border); border-radius: 6px; padding: 16px; overflow: auto; max-height: 480px; min-height: 180px; display: flex; justify-content: flex-start; align-items: flex-start; }
     table { width: 100%; border-collapse: collapse; margin-top: 8px; }
     th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--card-border); font-size: 12px; vertical-align: top; }
     th { color: var(--vscode-descriptionForeground, #888); font-size: 11px; text-transform: uppercase; }

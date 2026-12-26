@@ -1,0 +1,74 @@
+:root {
+  --ic-bg: var(--vscode-editor-background);
+  --ic-fg: var(--vscode-editor-foreground);
+  --ic-muted: var(--vscode-descriptionForeground);
+  --ic-border: var(--vscode-panel-border, rgba(128, 128, 128, 0.35));
+  --ic-card: var(--vscode-sideBar-background, rgba(128, 128, 128, 0.08));
+  --ic-accent: var(--vscode-button-background);
+  --ic-accent-fg: var(--vscode-button-foreground);
+  --ic-error: var(--vscode-errorForeground);
+  --ic-warn: var(--vscode-editorWarning-foreground);
+}
+
+.ic-shell {
+  font-family: var(--vscode-font-family);
+  color: var(--ic-fg);
+  background: var(--ic-bg);
+  padding: 16px;
+  line-height: 1.45;
+}
+
+.ic-card {
+  background: var(--ic-card);
+  border: 1px solid var(--ic-border);
+  border-radius: 6px;
+  padding: 12px 14px;
+  margin-bottom: 12px;
+}
+
+.ic-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 10px;
+}
+
+.ic-field label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ic-muted);
+}
+
+.ic-field input,
+.ic-field textarea,
+.ic-field select {
+  background: var(--vscode-input-background);
+  color: var(--vscode-input-foreground);
+  border: 1px solid var(--vscode-input-border, var(--ic-border));
+  border-radius: 4px;
+  padding: 6px 8px;
+  font-family: var(--vscode-editor-font-family);
+  font-size: 12px;
+}
+
+.ic-btn {
+  background: var(--ic-accent);
+  color: var(--ic-accent-fg);
+  border: none;
+  border-radius: 4px;
+  padding: 6px 12px;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.ic-btn-secondary {
+  background: var(--vscode-button-secondaryBackground);
+  color: var(--vscode-button-secondaryForeground);
+}
+
+.ic-sr-live {
+  position: relative;
+  font-size: 12px;
+  color: var(--ic-muted);
+  margin-top: 6px;
+}

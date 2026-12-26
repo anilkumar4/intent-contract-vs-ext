@@ -28,7 +28,19 @@ import { ContractStatusBar } from "../ui/statusBar";
 import type { StatusMenuContext } from "../ui/statusMenu";
 import { FindingsTreeProvider } from "../ui/treeView";
 import { VisualContractBuilderPanel } from "../ui/visualBuilder";
+import { WaiverCommentController } from "../ui/waiverComments";
 import { confirmDestructiveAction, errorMessage, isIgnoredPath, loadContractFromBaseline, openVibeCodingGuide, workspaceRepositoryRoot } from "./helpers";
+
+export interface RepoControllerState {
+  root: string;
+  session?: ContractSession;
+  contract?: Contract;
+  findings: Finding[];
+  changes: FileChange[];
+  waivers: Map<string, Waiver>;
+  codeowners?: CodeownerRule[];
+  architectureAnalysis?: ArchitectureAnalysis;
+}
 
 export class ExtensionController implements vscode.Disposable {
   readonly output: vscode.OutputChannel;
@@ -41,9 +53,11 @@ export class ExtensionController implements vscode.Disposable {
   readonly fileDecorationProvider: IntentFileDecorationProvider;
   readonly gutterDecorator: IntentGutterDecorator;
   readonly diagnostics: FindingDiagnostics;
+  readonly waiverComments: WaiverCommentController;
   readonly codeLensProvider: IntentContractCodeLensProvider;
   readonly architecturePreviewEmitter: vscode.EventEmitter<vscode.Uri>;
   readonly architecturePreviewUri: vscode.Uri;
+  readonly repos = new Map<string, RepoControllerState>();
 
   private root: string | undefined;
   private session: ContractSession | undefined;
@@ -71,6 +85,7 @@ export class ExtensionController implements vscode.Disposable {
     this.fileDecorationProvider = new IntentFileDecorationProvider();
     this.gutterDecorator = new IntentGutterDecorator();
     this.diagnostics = new FindingDiagnostics();
+    this.waiverComments = new WaiverCommentController();
     this.architecturePreviewEmitter = new vscode.EventEmitter<vscode.Uri>();
     this.architecturePreviewUri = vscode.Uri.parse("intent-contract-architecture:/architecture-drift-preview.md");
     this.codeLensProvider = new IntentContractCodeLensProvider(() => ({
@@ -94,6 +109,7 @@ export class ExtensionController implements vscode.Disposable {
       this.fileDecorationProvider,
       this.gutterDecorator,
       this.diagnostics,
+      this.waiverComments,
       this.architecturePreviewEmitter,
       this.codeLensProvider,
       this
@@ -447,21 +463,37 @@ export class ExtensionController implements vscode.Disposable {
   }
 
   private applyActiveUi(repoRoot: string, activeSession: ContractSession, activeContract: Contract, active: Finding[]): void {
+    const key = this.engine.sessions.normalizeKey(repoRoot);
+    this.repos.set(key, {
+      root: repoRoot,
+      session: activeSession,
+      contract: activeContract,
+      findings: this.findings,
+      changes: this.changes,
+      waivers: this.waivers,
+      codeowners: this.latestCodeowners,
+      architectureAnalysis: this.latestArchitectureAnalysis
+    });
     this.diagnostics.update(repoRoot, active, {
       contractFile: activeSession.activeContract,
       diagramFile: activeContract.architecture?.diagram
     });
+    this.waiverComments.update(repoRoot, active);
     this.fileDecorationProvider.update({ root: repoRoot, contract: activeContract, findings: active });
     this.gutterDecorator.update({ root: repoRoot, findings: active, changes: this.changes });
     this.treeProvider.setState(true, this.findings, this.waivers, activeContract, this.latestCodeowners);
     this.sessionTreeProvider.update({ root: repoRoot, session: activeSession, contract: activeContract, findings: this.findings, waivers: this.waivers, codeowners: this.latestCodeowners, architectureAnalysis: this.latestArchitectureAnalysis });
     this.waiversTreeProvider.update({ root: repoRoot, session: activeSession, contract: activeContract, findings: this.findings, waivers: this.waivers, codeowners: this.latestCodeowners, architectureAnalysis: this.latestArchitectureAnalysis });
     this.pulseTreeProvider.update({ root: repoRoot, session: activeSession, contract: activeContract, findings: this.findings, waivers: this.waivers, codeowners: this.latestCodeowners, architectureAnalysis: this.latestArchitectureAnalysis });
-    this.statusBar.update(activeContract.name, active);
+    const activeRepoCount = [...this.repos.values()].filter((r) => Boolean(r.session)).length;
+    this.statusBar.update(activeContract.name, active, Math.max(1, activeRepoCount));
     void vscode.commands.executeCommand("setContext", "intentContract.sessionActive", true);
   }
 
   private clearSessionStateAndUi(refreshPanels: boolean): void {
+    if (this.root) {
+      this.repos.delete(this.engine.sessions.normalizeKey(this.root));
+    }
     this.session = undefined;
     this.contract = undefined;
     this.changes = [];
@@ -471,6 +503,7 @@ export class ExtensionController implements vscode.Disposable {
     this.latestArchitectureAnalysis = undefined;
     void vscode.commands.executeCommand("setContext", "intentContract.sessionActive", false);
     this.diagnostics.update(undefined, []);
+    this.waiverComments.update(undefined, []);
     this.fileDecorationProvider.update({ root: undefined, contract: undefined, findings: [] });
     this.gutterDecorator.update({ root: undefined, findings: [], changes: [] });
     this.treeProvider.setState(false, [], this.waivers);
@@ -557,7 +590,44 @@ export class ExtensionController implements vscode.Disposable {
     await this.restoreSession();
   }
 
+  async syncWorkspaceFolders(): Promise<void> {
+    const folders = vscode.workspace.workspaceFolders ?? [];
+    const activeKeys = new Set<string>();
+    for (const folder of folders) {
+      try {
+        const repoRoot = await findRepositoryRoot(folder.uri.fsPath);
+        const key = this.engine.sessions.normalizeKey(repoRoot);
+        activeKeys.add(key);
+        if (!this.repos.has(key)) {
+          const existingSession = await readSession(repoRoot).catch(() => undefined);
+          if (existingSession) {
+            const pinned = await ensurePolicyBaselineRef(repoRoot, existingSession).catch(() => undefined);
+            if (pinned) {
+              const contract = await loadContractFromBaseline(repoRoot, pinned).catch(() => undefined);
+              if (contract) {
+                this.repos.set(key, {
+                  root: repoRoot,
+                  session: pinned,
+                  contract,
+                  findings: [],
+                  changes: [],
+                  waivers: new Map()
+                });
+              }
+            }
+          }
+        }
+      } catch {
+        continue;
+      }
+    }
+    for (const key of [...this.repos.keys()]) {
+      if (!activeKeys.has(key)) this.repos.delete(key);
+    }
+  }
+
   async restoreSession(): Promise<void> {
+    await this.syncWorkspaceFolders();
     const repoRoot = this.root ?? await workspaceRepositoryRoot(false);
     if (!repoRoot) return;
     this.root = repoRoot;

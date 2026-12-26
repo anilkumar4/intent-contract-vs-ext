@@ -22,7 +22,7 @@ export class ContractStatusBar {
     this.item.tooltip = message;
   }
 
-  update(contractName: string | undefined, findings: Finding[]): void {
+  update(contractName: string | undefined, findings: Finding[], repoCount = 1): void {
     if (!contractName) {
       this.item.text = "$(shield) Intent: Off";
       this.item.backgroundColor = undefined;
@@ -34,13 +34,14 @@ export class ContractStatusBar {
     const summary = findings.length === 0
       ? "0 violations"
       : `${errors}E ${warnings}W`;
-    this.item.text = `$(shield) Contract: ${contractName} · ${summary}`;
+    const multiSuffix = repoCount > 1 ? ` · ${repoCount} repos` : "";
+    this.item.text = `$(shield) Contract: ${contractName} · ${summary}${multiSuffix}`;
     this.item.backgroundColor = findings.length === 0
       ? undefined
       : new vscode.ThemeColor(errors > 0 ? "statusBarItem.errorBackground" : "statusBarItem.warningBackground");
     this.item.tooltip = findings.length === 0
-      ? "No active findings. Intent Contract detects changes after they are written."
-      : `${errors} error(s), ${warnings} warning(s). Click to view findings or open Mission Control.`;
+      ? `No active findings across ${repoCount} tracked repo(s). Intent Contract detects changes after they are written.`
+      : `${errors} error(s), ${warnings} warning(s)${multiSuffix}. Click to view findings or open Mission Control.`;
   }
 
   dispose(): void {

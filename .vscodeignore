@@ -3,6 +3,8 @@
 dist/**/*.map
 dist/*.map
 !package.json
+!package.nls.json
+!l10n/**
 !README.md
 !CHANGELOG.md
 !docs/vibe-coding-guide.md

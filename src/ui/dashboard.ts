@@ -151,6 +151,16 @@ export class MissionControlDashboardPanel {
           case "openGuide":
             void vscode.commands.executeCommand("intentContract.openGuide");
             break;
+          case "waiveFinding": {
+            const target = this.getContext().findings.find((f) => f.file === message.file && (message.line === undefined || (f.line ?? 1) === message.line));
+            void vscode.commands.executeCommand("intentContract.waiveFinding", target ?? { file: message.file, line: message.line });
+            break;
+          }
+          case "revertFindingFile": {
+            const target = this.getContext().findings.find((f) => f.file === message.file);
+            void vscode.commands.executeCommand("intentContract.revertFile", target ?? { file: message.file });
+            break;
+          }
           case "openWalkthrough":
             void vscode.commands.executeCommand("intentContract.openWalkthrough");
             break;
@@ -458,7 +468,7 @@ export class MissionControlDashboardPanel {
           const table = el('table', undefined, 'findings-table');
           const thead = el('thead');
           const hr = el('tr');
-          ['Severity', 'File', 'Detector', 'Message', 'Remediation'].forEach((h) => hr.appendChild(el('th', h)));
+          ['Severity', 'File', 'Detector', 'Message', 'Actions'].forEach((h) => hr.appendChild(el('th', h)));
           thead.appendChild(hr);
           const tbody = el('tbody');
           list.forEach((f) => {
@@ -468,11 +478,26 @@ export class MissionControlDashboardPanel {
             const sev = el('td');
             sev.appendChild(el('span', f.severity.toUpperCase(), 'badge ' + (f.severity === 'error' ? 'badge-danger' : 'badge-muted')));
             const fileCell = el('td', f.file + (f.line ? ':' + f.line : ''));
-            tr.append(sev, fileCell, el('td', f.detector), el('td', f.message), el('td', f.remediation));
+            const actionsCell = el('td');
+            const makeAction = (label, cmd) => {
+              const b = el('button', label, 'btn btn-secondary');
+              b.type = 'button';
+              b.style.padding = '2px 6px';
+              b.style.marginRight = '4px';
+              b.style.fontSize = '11px';
+              b.addEventListener('click', (ev) => {
+                ev.stopPropagation();
+                vscode.postMessage({ command: cmd, file: f.file, line: f.line || 1 });
+              });
+              return b;
+            };
+            actionsCell.append(makeAction('Diff', 'jumpToFile'), makeAction('Waive', 'waiveFinding'), makeAction('Revert', 'revertFindingFile'));
+            tr.append(sev, fileCell, el('td', f.detector), el('td', f.message), actionsCell);
             tbody.appendChild(tr);
           });
           table.append(thead, tbody);
           container.replaceChildren(table);
+          vscode.setState({ trend: state.trend || [], savedAt: Date.now() });
         }
 
         const qa = state.qaSummary || { files: [], untestedProductionFiles: [] };

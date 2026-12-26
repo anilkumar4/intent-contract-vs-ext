@@ -1,0 +1,8 @@
+{
+  "displayName": "Intent Contract",
+  "description": "Detects changes that violate a local AI task contract.",
+  "view.session": "Active Session & Scope",
+  "view.findings": "Intent Contract Findings",
+  "view.waivers": "Waivers & Debt",
+  "view.pulse": "Architecture & QA Pulse"
+}

@@ -1,7 +1,10 @@
 import readline from "node:readline";
+import path from "node:path";
 import packageManifest from "../../package.json";
 import { findRepositoryRoot } from "../git/cli";
 import { ContractEngine } from "../core/engine";
+import { listCheckpoints, rollbackToCheckpoint, saveCheckpoint } from "../git/checkpoints";
+import { analyzeTestImpact } from "../qa/testImpact";
 import { checkPathAgainstActivePolicy, revertIntentSymbol } from "../runtime/contracts";
 import { readSession } from "../state/session";
 
@@ -61,6 +64,13 @@ export async function handleRpcMessage(message: string, root: string): Promise<s
       result = { prompts: promptDefinitions };
     } else if (request.method === "prompts/get") {
       result = getPrompt(request.params ?? {});
+    } else if (request.method === "roots/list") {
+      result = {
+        roots: [{
+          uri: `file://${root.replace(/\\/g, "/").replace(/^([A-Za-z]:)/, "/$1")}`,
+          name: path.basename(root)
+        }]
+      };
     } else if (request.method === "tools/call") {
       try {
         result = await callTool(root, request.params ?? {});
@@ -174,6 +184,27 @@ async function callTool(defaultRoot: string, params: Record<string, unknown>): P
     }
     const restored = await revertIntentSymbol(root, args.file.trim(), args.selector);
     return toolResult({ ...restored });
+  }
+  if (name === "get_qa_impact") {
+    const check = await engine.check(root);
+    const impact = analyzeTestImpact(check.diff.changes, Boolean(check.contract.require_tests_for_changes));
+    return toolResult({ ...impact });
+  }
+  if (name === "checkpoint") {
+    const action = typeof args.action === "string" ? args.action : "list";
+    if (action === "list") {
+      return toolResult({ checkpoints: await listCheckpoints(root) });
+    }
+    if (typeof args.name !== "string" || !args.name.trim()) {
+      throw new Error("name is required for checkpoint save/rollback.");
+    }
+    if (action === "save") {
+      return toolResult({ saved: await saveCheckpoint(root, args.name.trim()) });
+    }
+    if (action === "rollback") {
+      return toolResult({ ...(await rollbackToCheckpoint(root, args.name.trim())) });
+    }
+    throw new Error(`Unsupported checkpoint action: ${action}`);
   }
   if (name === "start_intent_contract") {
     if (typeof args.name !== "string" || !args.name.trim()) throw new Error("name must identify a contract in .intent/.");
@@ -352,10 +383,28 @@ const toolDefinitions = [
       required: ["file", "selector"],
       additionalProperties: false
     }
+  },
+  {
+    name: "get_qa_impact",
+    description: "Analyze production files changed without corresponding test updates.",
+    inputSchema: { type: "object", properties: { workspace: { type: "string" } }, additionalProperties: false }
+  },
+  {
+    name: "checkpoint",
+    description: "Save, list, or roll back commit-backed Intent Contract checkpoints.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: { type: "string", enum: ["list", "save", "rollback"] },
+        name: { type: "string" },
+        workspace: { type: "string" }
+      },
+      additionalProperties: false
+    }
   }
 ];
 
-if (require.main === module) {
+if (require.main === module && /mcp-server\.(?:js|ts|cjs)$/i.test(path.basename(process.argv[1] ?? ""))) {
   void runMcpServer(workspaceArgument(process.argv.slice(2))).catch((error: unknown) => {
     process.stderr.write("Intent Contract MCP server failed: " + (error instanceof Error ? error.message : String(error)) + "\n");
     process.exitCode = 1;

@@ -3,6 +3,7 @@
   "displayName": "Intent Contract",
   "description": "Detects changes that violate a local AI task contract.",
   "version": "1.3.0",
+  "l10n": "./l10n",
   "publisher": "anilkumar4",
   "repository": {
     "type": "git",
@@ -434,6 +435,18 @@
           "line": 3,
           "message": 4
         }
+      }
+    ],
+    "customEditors": [
+      {
+        "viewType": "intentContract.yamlDesigner",
+        "displayName": "Intent Contract Visual Designer",
+        "selector": [
+          {
+            "filenamePattern": "**/.intent/*.{yaml,yml}"
+          }
+        ],
+        "priority": "option"
       }
     ],
     "snippets": [

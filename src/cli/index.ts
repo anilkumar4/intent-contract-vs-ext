@@ -19,7 +19,8 @@ import { runPolicyTestFile } from "../qa/policyTest";
 import { createWorkingTreeSnapshot } from "../git/snapshot";
 import { diffTrees } from "../git/diff";
 import { detectFindingsForWorkspace } from "../detectors";
-import { filterActiveFindings, formatEmergencyBanner, readCodeownersEntries, readWaiversForContract } from "../state/waivers";
+import { filterActiveFindings, formatEmergencyBanner, readCodeownersEntries, readWaiversForContract, revokeWaiver } from "../state/waivers";
+import { runMcpServer } from "../mcp/server";
 import { readSession } from "../state/session";
 import { generateComplianceReport } from "../state/report";
 import { verifySignedReceiptFile, writeSignedReceipt } from "../state/signedReceipt";
@@ -347,14 +348,55 @@ export async function runCli(argv: string[], workingDirectory = process.cwd()): 
     }
     if (command === "check-path") {
       const target = filtered[1];
-      if (!target) throw new Error("Usage: intent-contract check-path <file>");
+      if (!target) throw new Error("Usage: intent-contract check-path <file> [--strict] [--format json]");
+      const strict = filtered.includes("--strict");
       const verdict = await checkPathAgainstActivePolicy(root, target);
       if (filtered.includes("--format") && filtered[filtered.indexOf("--format") + 1] === "json") {
         process.stdout.write(JSON.stringify(verdict, null, 2) + "\n");
       } else {
         process.stdout.write(`${verdict.message}\n`);
       }
-      return verdict.status === "read_only" ? 1 : 0;
+      if (verdict.status === "read_only") return 1;
+      if (strict && verdict.status === "outside_modify") return 1;
+      return 0;
+    }
+    if (command === "waive") {
+      const id = filtered[1];
+      const reasonIdx = filtered.indexOf("--reason");
+      if (!id || id.startsWith("-") || reasonIdx < 0) {
+        throw new Error("Usage: intent-contract waive <finding-id> --reason <text> [--ticket <id>] [--approver <owner>] [--ttl <hours>] [--emergency]");
+      }
+      const reason = requireValue(filtered, reasonIdx + 1, "--reason");
+      const ticketIdx = filtered.indexOf("--ticket");
+      const approverIdx = filtered.indexOf("--approver");
+      const ttlIdx = filtered.indexOf("--ttl");
+      const ttlHours = ttlIdx >= 0 ? Number(requireValue(filtered, ttlIdx + 1, "--ttl")) : undefined;
+      if (ttlHours !== undefined && (!Number.isFinite(ttlHours) || ttlHours <= 0)) {
+        throw new Error("--ttl must be a positive number of hours.");
+      }
+      const now = Date.now();
+      const added = await engine.addWaiver(root, {
+        id,
+        reason,
+        timestamp: new Date(now).toISOString(),
+        ...(ticketIdx >= 0 ? { ticket: requireValue(filtered, ticketIdx + 1, "--ticket") } : {}),
+        ...(approverIdx >= 0 ? { approver: requireValue(filtered, approverIdx + 1, "--approver") } : {}),
+        ...(ttlHours !== undefined ? { expires_at: new Date(now + ttlHours * 3600_000).toISOString() } : {}),
+        ...(filtered.includes("--emergency") ? { emergency: true } : {})
+      });
+      process.stdout.write(`Waiver saved for "${id}" (${added.pathKind}${added.filePath ? `: ${added.filePath}` : ""}).\n`);
+      return 0;
+    }
+    if (command === "revoke-waiver") {
+      const id = filtered[1];
+      if (!id || id.startsWith("-")) throw new Error("Usage: intent-contract revoke-waiver <finding-id>");
+      const removed = await revokeWaiver(root, id);
+      process.stdout.write(removed ? `Revoked waiver "${id}".\n` : `No waiver found for "${id}".\n`);
+      return removed ? 0 : 1;
+    }
+    if (command === "mcp") {
+      await runMcpServer(root);
+      return 0;
     }
     if (command === "checkpoint") {
       const sub = filtered[1];
@@ -479,6 +521,13 @@ export async function runCli(argv: string[], workingDirectory = process.cwd()): 
       return 0;
     }
     if (command === "guide") {
+      try {
+        const localGuide = await fs.readFile(path.join(root, "docs", "vibe-coding-guide.md"), "utf8");
+        process.stdout.write(localGuide + (localGuide.endsWith("\n") ? "" : "\n"));
+        return 0;
+      } catch {
+        // Fall back to concise built-in summary when repo lacks local guide.
+      }
       process.stdout.write(
         "Intent Contract Vibe Coding Guide:\n\n" +
         "Read the complete guide online:\n" +

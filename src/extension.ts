@@ -2,6 +2,7 @@ import * as vscode from "vscode";
 import packageManifest from "../package.json";
 import { BaselineContentProvider } from "./ui/baselineContentProvider";
 import { registerChatAndLmIntegration } from "./ui/chatIntegration";
+import { ContractCustomEditorProvider } from "./ui/contractCustomEditor";
 import { createScopedWorkspaceWatcher } from "./ui/fileWatcher";
 import { IntentContractHoverProvider } from "./ui/hoverProvider";
 import { IntentContractCodeActionProvider } from "./ui/quickFix";
@@ -65,6 +66,36 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     () => controller.runCheck("strict")
   );
   registerContractYamlIntelligence(context);
+  if (typeof vscode.window.registerCustomEditorProvider === "function") {
+    context.subscriptions.push(
+      vscode.window.registerCustomEditorProvider(
+        ContractCustomEditorProvider.viewType,
+        new ContractCustomEditorProvider(context.extensionUri)
+      )
+    );
+  }
+  if (typeof vscode.window.registerWebviewPanelSerializer === "function") {
+    context.subscriptions.push(
+      vscode.window.registerWebviewPanelSerializer("intentContractDashboard", {
+        async deserializeWebviewPanel(panel) {
+          panel.dispose();
+          await vscode.commands.executeCommand("intentContract.openDashboard");
+        }
+      }),
+      vscode.window.registerWebviewPanelSerializer("intentContractArchitectureInspector", {
+        async deserializeWebviewPanel(panel) {
+          panel.dispose();
+          await vscode.commands.executeCommand("intentContract.visualizeArchitecture");
+        }
+      }),
+      vscode.window.registerWebviewPanelSerializer("intentContractVisualBuilder", {
+        async deserializeWebviewPanel(panel) {
+          panel.dispose();
+          await vscode.commands.executeCommand("intentContract.visualBuilder");
+        }
+      })
+    );
+  }
   registerExtensionCommands(context, controller);
 
   let scopedWatcher = createScopedWorkspaceWatcher({
@@ -96,6 +127,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     }),
     vscode.workspace.onDidSaveTextDocument((document) => {
       if (!controller.isIgnored(document.uri)) controller.scheduleCheck();
+    }),
+    vscode.workspace.onDidChangeWorkspaceFolders(() => {
+      void controller.syncWorkspaceFolders();
     }),
     vscode.window.onDidChangeActiveTextEditor((editor) => {
       if (!editor || editor.document.uri.scheme !== "file") return;
