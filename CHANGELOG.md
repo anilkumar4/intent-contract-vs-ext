@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.3.0] - 2026-12-26
+
+Phase 8 release delivering the blob-SHA incremental full-graph architecture engine, unified multi-language AST detector upgrades, offline policy federation, historical simulation, rule explainer, break-glass overrides, and opt-in offline secret scanning (`35/35` test files, `244/244` tests verified).
+
+### Added
+- **Blob-SHA Incremental Graph Index (`6a65995`)**: Added `src/architecture/graphIndex.ts` storing extracted `ImportRef[]` caches keyed by Git blob SHA under `<gitDir>/intent-contract/graph-cache.json` (`20,000` entry cap, atomic tmp+rename writes). Hydrates untouched repo files during normal diff checks whenever `no_cycles`, `transitive forbid_edges`, or `max_fan_out` is enabled.
+- **Federated `extends:` + SHA-256 Lockfile (`15f0155`)**: Added `src/contract/federation.ts` supporting offline local relative `extends:` inheritance (cycle-guarded, depth-capped, repo-boundary checked) verified against `.intent/policy.lock.json` SHA-256 digests (fail-closed on tamper/missing lock).
+- **Historical Policy Simulation & `--explain` (`15f0155`)**: Added `src/architecture/simulate.ts` + CLI `intent-contract simulate --policy <path> [--since <timespec>] [--limit <n>] [--format text|json]` and `intent-contract check --explain`.
+- **Break-Glass Emergency Overrides (`15f0155`)**: Enforced `exceptions.allow_emergency_override` in `src/state/waivers.ts` with mandatory ticket ID, `<= 24h` TTL cap, and `formatEmergencyBanner()` CI stderr notice.
+- **Opt-In Offline Secret Content Scanning (`15f0155`)**: Added `high_risk.secrets` in `src/detectors/highRisk.ts` (synced to `schema.ts`, `types.ts`, and JSON Schema) scanning added diff lines offline for AWS/GitHub/Slack/API/Google tokens, private key headers, and high-entropy assignments with redacted evidence.
+- **Phase 8 Regression Suites**: Added `test/core/phase8-graph-engine.test.ts` (6 tests), `test/core/phase8-ast-detectors.test.ts` (4 tests), and `test/core/phase8-federation-sim.test.ts` (4 tests).
+
+### Changed
+- **Unified AST Fabric Detector Upgrades (`ae1b116`)**:
+  - Routed `symbolScope.ts` through `MultiLangStructuralAdapter` for Go/Java/Kotlin/C#/Rust, added Python triple-quoted string masking, `!negation` patterns via `matchesPatterns()`, and concise `=> ({...})` arrow object bodies.
+  - Upgraded `apiContract.ts` with TS re-exports, `export default`, class public member removals, OpenAPI JSON+YAML required params/body fields & response codes, GraphQL nullability tightening & multi-value enums, Protobuf enum values, and multi-language public export diffing.
+  - Upgraded `migrations.ts` to a comment-stripping SQL statement parser (multiline `DROP\nTABLE`, `ALTER COLUMN ... TYPE`, `RENAME`, `DELETE FROM` w/o `WHERE`, `DROP DATABASE/SCHEMA/INDEX`), Prisma model/field diffs, Django `DeleteModel`/`RemoveField`/`Rename` rules, and SHA-256 collision-free anchors.
+  - Upgraded `dependencies.ts` with workspace & `.pnpm` license lookup, offline SPDX expression evaluation, `lockfile_changed` under `mode: "policy"`, Gradle `libs.versions.toml`/`classpath`/`ksp`/`kapt`, and Maven `<dependencyManagement>` / `${prop}` resolution.
+- **Monorepo & Generator Enhancements (`6a65995`, `15f0155`)**: Added `tsconfig.json` project `references` path merging and `go.work` module lookup in `architectureDrift.ts`; added untracked non-ignored files, `excludeTests` default, topological layer sorting, and monorepo `packages/*`/`apps/*`/`services/*`/`libs/*` grouping in `generator.ts`.
+
+### Fixed
+- **Architecture & Parser Fixes (`6a65995`)**: Read `auditArchitecture()` from `policyTree` (`ls-tree` + `readBlobsBatch`), enforced package-root `public_api_only` via `isNodeRootEntry()`, switched `transitive forbid_edges` to `matchesNodeOrPath` + `findAllTransitivePaths()`, expanded JVM/.NET namespace allowlists, fixed Mermaid `<-.` regex bug, handled undirected links and escaped `splitArguments()`, parsed Draw.io swimlane groups, detected self-loops, switched `debtKey` to JSON-array encoding, used `O(1)`-head BFS queues, passed filtered `effectiveDiff` and collision-safe dedup in `detectors/index.ts`, and honored `ignore`/`severity_overrides`/`modify_symbols` in `checkPathAgainstActivePolicy()`.
+- **Manifest Parser Fixes (`ae1b116`)**: Fixed `pyproject.toml` `>=` slicing bug and multi-value same-line GraphQL enum token parsing.
+
+---
+
 ## [1.2.0] - 2026-12-26
 
 Phase 7 release hardening the core engine, Git worktree/IPC/diff layer, zero-checkout candidate checks, revert/checkpoint safety, state persistence, monorepo policy inheritance, and native Zod v4 (`32/32` test files, `230/230` tests passing).

@@ -224,7 +224,7 @@ flowchart TD
 
 ## 5. Phase 8 (`v1.3.0`) — Incremental Full-Graph Engine, Unified AST Fabric & Architect Power
 
-> **Status: Complete (core implementation verified: `35/35` test files, `244/244` tests passing)** — Section 8.1 (`6a65995` + follow-ups below), Section 8.2 (`ae1b116`), and Section 8.3 (this commit). Optional future enhancements noted inline.
+> **Status: Complete (`v1.3.0` released 2026-12-26)** — Section 8.1 (`6a65995` + follow-ups below), Section 8.2 (`ae1b116`), Section 8.3 (`15f0155`), and `v1.3.0` release (`35/35` test files, `244/244` tests verified, `2.65 MB` VSIX). Optional future enhancements noted inline.
 
 **Objective:** Turn Intent Contract into the gold standard for **Application Architects & Platform Leads** — eliminating diff-only graph blindness and regex detector ceilings while introducing org-wide policy federation and dry-run simulation.
 
