@@ -53,7 +53,7 @@ export function computeQaIntegritySummary(changes: FileChange[], findings: Findi
     if (finding.rule === "matcher_downgrade" || finding.rule === "assertion_negation_flip" || finding.rule === "assertion_dilution") {
       row.matchersChanged += 1;
     } else if (finding.rule === "inline_snapshot_changed" || finding.rule === "snapshot_modified" || finding.rule === "snapshot_deleted") {
-      row.snapshotsChanged += Math.max(1, row.snapshotsChanged);
+      row.snapshotsChanged += 1;
     }
   }
 

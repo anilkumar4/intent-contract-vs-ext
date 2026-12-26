@@ -454,26 +454,26 @@ export class MissionControlDashboardPanel {
         const container = document.getElementById('findingsContainer');
         if (!list.length) {
           container.replaceChildren(el('div', state.isActive ? 'All changes are fully compliant with the active Intent Contract!' : 'Start an Intent Contract session to monitor your workspace in real-time.', 'empty-state'));
-          return;
+        } else {
+          const table = el('table', undefined, 'findings-table');
+          const thead = el('thead');
+          const hr = el('tr');
+          ['Severity', 'File', 'Detector', 'Message', 'Remediation'].forEach((h) => hr.appendChild(el('th', h)));
+          thead.appendChild(hr);
+          const tbody = el('tbody');
+          list.forEach((f) => {
+            const tr = el('tr');
+            tr.setAttribute('data-jump-file', f.file);
+            tr.setAttribute('data-jump-line', String(f.line || 1));
+            const sev = el('td');
+            sev.appendChild(el('span', f.severity.toUpperCase(), 'badge ' + (f.severity === 'error' ? 'badge-danger' : 'badge-muted')));
+            const fileCell = el('td', f.file + (f.line ? ':' + f.line : ''));
+            tr.append(sev, fileCell, el('td', f.detector), el('td', f.message), el('td', f.remediation));
+            tbody.appendChild(tr);
+          });
+          table.append(thead, tbody);
+          container.replaceChildren(table);
         }
-        const table = el('table', undefined, 'findings-table');
-        const thead = el('thead');
-        const hr = el('tr');
-        ['Severity', 'File', 'Detector', 'Message', 'Remediation'].forEach((h) => hr.appendChild(el('th', h)));
-        thead.appendChild(hr);
-        const tbody = el('tbody');
-        list.forEach((f) => {
-          const tr = el('tr');
-          tr.setAttribute('data-jump-file', f.file);
-          tr.setAttribute('data-jump-line', String(f.line || 1));
-          const sev = el('td');
-          sev.appendChild(el('span', f.severity.toUpperCase(), 'badge ' + (f.severity === 'error' ? 'badge-danger' : 'badge-muted')));
-          const fileCell = el('td', f.file + (f.line ? ':' + f.line : ''));
-          tr.append(sev, fileCell, el('td', f.detector), el('td', f.message), el('td', f.remediation));
-          tbody.appendChild(tr);
-        });
-        table.append(thead, tbody);
-        container.replaceChildren(table);
 
         const qa = state.qaSummary || { files: [], untestedProductionFiles: [] };
         const qaContainer = document.getElementById('qaContainer');

@@ -39,23 +39,13 @@ export class IntentContractCodeActionProvider implements vscode.CodeActionProvid
     const fileFindings = allFindings.filter((f) => f.file === relative);
 
     for (const diag of intentDiagnostics) {
-      // Find matching finding if possible
-      const matched = fileFindings.find((f) => diag.message.includes(f.message) || f.message.includes(diag.message));
+      const codeValue = typeof diag.code === "object" && diag.code !== null ? String(diag.code.value) : diag.code !== undefined ? String(diag.code) : undefined;
+      const matched = codeValue
+        ? fileFindings.find((f) => f.id === codeValue)
+        : fileFindings.find((f) => diag.message === f.message || diag.message.startsWith(`${f.message}.`));
 
       if (!matched || matched.detector === "scope") {
-        const addFileAction = new vscode.CodeAction(
-          `Intent Contract: Add "${relative}" to allowed scope (modify)`,
-          vscode.CodeActionKind.QuickFix
-        );
-        addFileAction.command = {
-          command: "intentContract.addFileToScope",
-          title: "Add File to Scope",
-          arguments: [document.uri]
-        };
-        addFileAction.isPreferred = true;
-        addFileAction.diagnostics = [diag];
-        actions.push(addFileAction);
-
+        const isProtectedScope = matched?.rule === "read_only" || matched?.rule === "outside_max_modify";
         const revertAction = new vscode.CodeAction(
           `Intent Contract: Revert "${relative}" to baseline snapshot`,
           vscode.CodeActionKind.QuickFix
@@ -65,8 +55,22 @@ export class IntentContractCodeActionProvider implements vscode.CodeActionProvid
           title: "Revert File",
           arguments: [matched ?? { file: relative }]
         };
+        revertAction.isPreferred = isProtectedScope;
         revertAction.diagnostics = [diag];
-        actions.push(revertAction);
+
+        const addFileAction = new vscode.CodeAction(
+          `Intent Contract: Add "${relative}" to allowed scope (modify)`,
+          vscode.CodeActionKind.QuickFix
+        );
+        addFileAction.command = {
+          command: "intentContract.addFileToScope",
+          title: "Add File to Scope",
+          arguments: [document.uri]
+        };
+        addFileAction.isPreferred = !isProtectedScope;
+        addFileAction.diagnostics = [diag];
+
+        actions.push(...(isProtectedScope ? [revertAction, addFileAction] : [addFileAction, revertAction]));
       }
 
       if (matched?.detector === "symbol_scope") {
@@ -86,7 +90,7 @@ export class IntentContractCodeActionProvider implements vscode.CodeActionProvid
           title: "Add Symbol to Scope",
           arguments: [symbol]
         };
-        addSymbolAction.isPreferred = true;
+        addSymbolAction.isPreferred = matched.rule !== "read_only_symbol";
         addSymbolAction.diagnostics = [diag];
         actions.push(addSymbolAction);
       }
@@ -105,16 +109,6 @@ export class IntentContractCodeActionProvider implements vscode.CodeActionProvid
         actions.push(archAction);
       }
     }
-
-    const openDashboardAction = new vscode.CodeAction(
-      "Intent Contract: Open Mission Control Dashboard",
-      vscode.CodeActionKind.QuickFix
-    );
-    openDashboardAction.command = {
-      command: "intentContract.openDashboard",
-      title: "Open Mission Control Dashboard"
-    };
-    actions.push(openDashboardAction);
 
     return actions;
   }

@@ -2,10 +2,21 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { BaselineSnapshot } from "../git/snapshot";
 
+export interface ContractAmendment {
+  timestamp: string;
+  path: string;
+  previousTree: string;
+  newTree: string;
+  reason: string;
+}
+
 export interface ContractSession extends BaselineSnapshot {
   activeContract: string;
   originalBaselineTreeHash?: string;
   originalBaselineRef?: string;
+  amendedPolicyTreeHash?: string;
+  amendedPolicyRef?: string;
+  amendments?: ContractAmendment[];
 }
 
 export async function readSession(root: string): Promise<ContractSession | undefined> {

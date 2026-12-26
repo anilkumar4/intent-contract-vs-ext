@@ -262,7 +262,7 @@ export async function startIntentContract(
     }
 
     if (previous) await releaseSessionBaselineRefs(root, previous);
-    await pruneOrphanBaselineRefs(root, new Set([session.baselineRef, session.originalBaselineRef].filter(Boolean) as string[]));
+    await pruneOrphanBaselineRefs(root, new Set([session.baselineRef, session.originalBaselineRef, session.amendedPolicyRef].filter(Boolean) as string[]));
     await unlinkIfPresent(path.join(root, ".intent", ".violations.md"));
     const baselineYaml = (await gitBuffer(root, ["cat-file", "blob", snapshot.baselineTreeHash + ":" + relative])).toString("utf8");
     const effective = await loadEffectiveContractFromTree(root, snapshot.baselineTreeHash, relative, baselineYaml);
@@ -365,6 +365,7 @@ async function pruneOrphanBaselineRefs(root: string, activeRefs: Set<string>): P
     if (active) {
       if (active.baselineRef) activeRefs.add(active.baselineRef);
       if (active.originalBaselineRef) activeRefs.add(active.originalBaselineRef);
+      if (active.amendedPolicyRef) activeRefs.add(active.amendedPolicyRef);
     }
     const raw = await gitText(root, ["for-each-ref", "--format=%(refname)", "refs/intent-contract/baselines/"]);
     const lines = raw.split("\n").map((l) => l.trim()).filter(Boolean);
@@ -569,7 +570,7 @@ export function normalizeContractPath(value: string, root = process.cwd()): stri
 }
 
 export function policyTreeHash(session: ContractSession): string {
-  return session.originalBaselineTreeHash ?? session.baselineTreeHash;
+  return session.amendedPolicyTreeHash ?? session.originalBaselineTreeHash ?? session.baselineTreeHash;
 }
 
 export async function ensurePolicyBaselineRef(root: string, session: ContractSession): Promise<ContractSession> {
@@ -599,9 +600,10 @@ export async function ensurePolicyBaselineRef(root: string, session: ContractSes
 
   const policyTree = policyTreeHash(session);
   if (policyTree === session.baselineTreeHash) return session;
-  if (session.originalBaselineRef) {
+  const targetRef = session.amendedPolicyTreeHash ? session.amendedPolicyRef : session.originalBaselineRef;
+  if (targetRef) {
     try {
-      const pinnedTree = (await gitText(root, ["rev-parse", "--verify", `${session.originalBaselineRef}^{tree}`])).trim();
+      const pinnedTree = (await gitText(root, ["rev-parse", "--verify", `${targetRef}^{tree}`])).trim();
       if (pinnedTree === policyTree) return session;
     } catch {
       // Recreate a missing or stale ref below if the tree itself is still available.
@@ -617,6 +619,19 @@ export async function ensurePolicyBaselineRef(root: string, session: ContractSes
   }
 
   const suffix = `${Date.now()}-${Math.random().toString(16).slice(2, 10)}`;
+  if (session.amendedPolicyTreeHash) {
+    const amendedPolicyRef = session.amendedPolicyRef ?? `refs/intent-contract/baselines/amended-${suffix}`;
+    await gitText(root, ["update-ref", amendedPolicyRef, policyTree]);
+    const updated = { ...session, amendedPolicyRef };
+    try {
+      await writeSession(root, updated);
+    } catch (error) {
+      if (!session.amendedPolicyRef) await releaseBaseline(root, amendedPolicyRef);
+      throw error;
+    }
+    return updated;
+  }
+
   const originalBaselineRef = session.originalBaselineRef ?? `refs/intent-contract/baselines/policy-${suffix}`;
   await gitText(root, ["update-ref", originalBaselineRef, policyTree]);
   const updated = { ...session, originalBaselineRef };
@@ -633,6 +648,9 @@ export async function releaseSessionBaselineRefs(root: string, session: Contract
   await releaseBaseline(root, session.baselineRef);
   if (session.originalBaselineRef && session.originalBaselineRef !== session.baselineRef) {
     await releaseBaseline(root, session.originalBaselineRef);
+  }
+  if (session.amendedPolicyRef && session.amendedPolicyRef !== session.baselineRef && session.amendedPolicyRef !== session.originalBaselineRef) {
+    await releaseBaseline(root, session.amendedPolicyRef);
   }
 }
 

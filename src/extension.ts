@@ -44,14 +44,15 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         getFindings: () => controller.getFindings()
       }),
       { providedCodeActionKinds: IntentContractCodeActionProvider.providedCodeActionKinds }
-    ),
-    vscode.workspace.registerTextDocumentContentProvider(
-      "intent-baseline",
-      new BaselineContentProvider(
-        () => controller.getRoot(),
-        () => controller.getSession()
-      )
     )
+  );
+  const baselineProvider = new BaselineContentProvider(
+    () => controller.getRoot(),
+    () => controller.getSession()
+  );
+  context.subscriptions.push(
+    baselineProvider,
+    vscode.workspace.registerTextDocumentContentProvider("intent-baseline", baselineProvider)
   );
 
   registerChatAndLmIntegration(

@@ -1,7 +1,8 @@
 import * as vscode from "vscode";
 import path from "node:path";
 import fs from "node:fs/promises";
-import { parse, stringify } from "yaml";
+import picomatch from "picomatch";
+import { parseDocument, isSeq, type Document } from "yaml";
 import { discoverContracts } from "../contract/loader";
 import { createDefaultContract } from "../contract/template";
 import { contractSchema } from "../contract/schema";
@@ -12,17 +13,9 @@ import { writeSession, type ContractSession } from "../state/session";
 import { toRepoPath } from "../util/paths";
 import { matchesPatterns } from "../detectors/scope";
 
-interface ScopeContract {
-  name?: string;
-  intent?: string;
-  scope?: {
-    modify?: string[];
-    read_only?: string[];
-    modify_symbols?: string[];
-    [key: string]: unknown;
-  };
-  [key: string]: unknown;
-}
+type MutateResult =
+  | { changed: false }
+  | { changed: true; message?: string; reason: string };
 
 export async function addSymbolToScope(
   root: string,
@@ -56,36 +49,20 @@ export async function addSymbolToScope(
 
   if (!symbol) return;
 
-  const target = await resolveContractFile(root, getSession());
-  if (!target) return;
-
-  const contractAbsPath = path.join(root, target.repoPath);
-  const rawYaml = await fs.readFile(contractAbsPath, "utf8");
-  const parsed = (parse(rawYaml) ?? {}) as ScopeContract;
-
-  if (!parsed.scope) parsed.scope = {};
-  if (!Array.isArray(parsed.scope.modify_symbols)) {
-    parsed.scope.modify_symbols = [];
-  }
-
-  if (parsed.scope.modify_symbols.includes(symbol)) {
-    void vscode.window.showInformationMessage(`Symbol "${symbol}" is already in scope.modify_symbols for "${parsed.name ?? target.repoPath}".`);
-    return;
-  }
-
-  parsed.scope.modify_symbols.push(symbol);
-  const nextYaml = validateAndStringifyContract(parsed);
-  if (!nextYaml) return;
-  await fs.writeFile(contractAbsPath, nextYaml, "utf8");
-
-  const session = getSession();
-  if (session && session.activeContract === target.repoPath) {
-    const synced = await syncBaselineContract(root, session, target.repoPath, rawYaml, contractAbsPath);
-    if (!synced) return;
-    await onReload();
-  }
-
-  void vscode.window.showInformationMessage(`Added symbol "${symbol}" to scope.modify_symbols in ${parsed.name ?? target.repoPath}.`);
+  await mutateContractFile(root, getSession, onReload, (doc, repoPath) => {
+    const contractName = String(doc.get("name") ?? repoPath);
+    const symbols = readStringList(doc, ["scope", "modify_symbols"]);
+    if (symbols.includes(symbol!)) {
+      void vscode.window.showInformationMessage(`Symbol "${symbol}" is already in scope.modify_symbols for "${contractName}".`);
+      return { changed: false };
+    }
+    setStringList(doc, ["scope", "modify_symbols"], [...symbols, symbol!]);
+    return {
+      changed: true,
+      reason: `add symbol ${symbol}`,
+      message: `Added symbol "${symbol}" to scope.modify_symbols in ${contractName}.`
+    };
+  });
 }
 
 export async function addFileToScope(
@@ -106,48 +83,34 @@ export async function addFileToScope(
     return;
   }
 
-  const target = await resolveContractFile(root, getSession());
-  if (!target) return;
+  await mutateContractFile(root, getSession, onReload, (doc, repoPath) => {
+    const contractName = String(doc.get("name") ?? repoPath);
+    const modify = readStringList(doc, ["scope", "modify"]);
+    const readOnly = readStringList(doc, ["scope", "read_only"]);
 
-  const contractAbsPath = path.join(root, target.repoPath);
-  const rawYaml = await fs.readFile(contractAbsPath, "utf8");
-  const parsed = (parse(rawYaml) ?? {}) as ScopeContract;
-
-  if (!parsed.scope) parsed.scope = {};
-  if (!Array.isArray(parsed.scope.modify)) parsed.scope.modify = [];
-
-  // If in read_only, remove exact match or add negative exception if covered by wildcard
-  if (Array.isArray(parsed.scope.read_only)) {
-    parsed.scope.read_only = parsed.scope.read_only.filter((p) => p !== relative);
-    if (matchesPatterns(relative, parsed.scope.read_only)) {
+    const nextReadOnly = readOnly.filter((p) => p !== relative);
+    if (patternCoversTarget(relative, nextReadOnly)) {
       const exclusion = `!${relative}`;
-      if (!parsed.scope.read_only.includes(exclusion)) {
-        parsed.scope.read_only.push(exclusion);
-      }
+      if (!nextReadOnly.includes(exclusion)) nextReadOnly.push(exclusion);
     }
-  }
 
-  // Remove any negation pattern in modify that previously excluded this file
-  parsed.scope.modify = parsed.scope.modify.filter((p) => p !== `!${relative}`);
+    const nextModify = modify.filter((p) => p !== `!${relative}`);
+    if (nextModify.includes(relative)) {
+      void vscode.window.showInformationMessage(`File "${relative}" is already in scope.modify.`);
+      return { changed: false };
+    }
+    nextModify.push(relative);
 
-  if (parsed.scope.modify.includes(relative)) {
-    void vscode.window.showInformationMessage(`File "${relative}" is already in scope.modify.`);
-    return;
-  }
-
-  parsed.scope.modify.push(relative);
-  const nextYaml = validateAndStringifyContract(parsed);
-  if (!nextYaml) return;
-  await fs.writeFile(contractAbsPath, nextYaml, "utf8");
-
-  const session = getSession();
-  if (session && session.activeContract === target.repoPath) {
-    const synced = await syncBaselineContract(root, session, target.repoPath, rawYaml, contractAbsPath);
-    if (!synced) return;
-    await onReload();
-  }
-
-  void vscode.window.showInformationMessage(`Added "${relative}" to scope.modify in ${parsed.name ?? target.repoPath}.`);
+    setStringList(doc, ["scope", "modify"], nextModify);
+    if (readOnly.length > 0 || nextReadOnly.length > 0) {
+      setStringList(doc, ["scope", "read_only"], nextReadOnly);
+    }
+    return {
+      changed: true,
+      reason: `add file ${relative} to modify`,
+      message: `Added "${relative}" to scope.modify in ${contractName}.`
+    };
+  });
 }
 
 export async function markFileReadOnly(
@@ -168,52 +131,36 @@ export async function markFileReadOnly(
     return;
   }
 
-  const target = await resolveContractFile(root, getSession());
-  if (!target) return;
+  await mutateContractFile(root, getSession, onReload, (doc, repoPath) => {
+    const contractName = String(doc.get("name") ?? repoPath);
+    const modify = readStringList(doc, ["scope", "modify"]);
+    const readOnly = readStringList(doc, ["scope", "read_only"]);
 
-  const contractAbsPath = path.join(root, target.repoPath);
-  const rawYaml = await fs.readFile(contractAbsPath, "utf8");
-  const parsed = (parse(rawYaml) ?? {}) as ScopeContract;
-
-  if (!parsed.scope) parsed.scope = {};
-  if (!Array.isArray(parsed.scope.read_only)) parsed.scope.read_only = [];
-
-  // If in modify, remove it only if another positive modify pattern remains
-  if (Array.isArray(parsed.scope.modify)) {
-    const filteredModify = parsed.scope.modify.filter((p) => p !== relative);
-    if (filteredModify.some((p) => !p.startsWith("!"))) {
-      parsed.scope.modify = filteredModify;
-    } else if (filteredModify.length !== parsed.scope.modify.length) {
+    const filteredModify = modify.filter((p) => p !== relative);
+    if (filteredModify.length !== modify.length && !filteredModify.some((p) => !p.startsWith("!"))) {
       void vscode.window.showWarningMessage(
-        `Cannot remove "${relative}" from scope.modify because it is the only modify pattern in ${parsed.name ?? target.repoPath}. Add another modify glob first.`
+        `Cannot remove "${relative}" from scope.modify because it is the only modify pattern in ${contractName}. Add another modify glob first.`
       );
-      return;
+      return { changed: false };
     }
-  }
 
-  // Remove any exclusion pattern in read_only
-  if (Array.isArray(parsed.scope.read_only)) {
-    parsed.scope.read_only = parsed.scope.read_only.filter((p) => p !== `!${relative}`);
-  }
+    const nextReadOnly = readOnly.filter((p) => p !== `!${relative}`);
+    if (nextReadOnly.includes(relative)) {
+      void vscode.window.showInformationMessage(`File "${relative}" is already in scope.read_only.`);
+      return { changed: false };
+    }
+    nextReadOnly.push(relative);
 
-  if (parsed.scope.read_only.includes(relative)) {
-    void vscode.window.showInformationMessage(`File "${relative}" is already in scope.read_only.`);
-    return;
-  }
-
-  parsed.scope.read_only.push(relative);
-  const nextYaml = validateAndStringifyContract(parsed);
-  if (!nextYaml) return;
-  await fs.writeFile(contractAbsPath, nextYaml, "utf8");
-
-  const session = getSession();
-  if (session && session.activeContract === target.repoPath) {
-    const synced = await syncBaselineContract(root, session, target.repoPath, rawYaml, contractAbsPath);
-    if (!synced) return;
-    await onReload();
-  }
-
-  void vscode.window.showInformationMessage(`Marked "${relative}" as read_only in ${parsed.name ?? target.repoPath}.`);
+    if (filteredModify.length !== modify.length) {
+      setStringList(doc, ["scope", "modify"], filteredModify);
+    }
+    setStringList(doc, ["scope", "read_only"], nextReadOnly);
+    return {
+      changed: true,
+      reason: `mark file ${relative} read_only`,
+      message: `Marked "${relative}" as read_only in ${contractName}.`
+    };
+  });
 }
 
 export async function addPathPatternToScope(
@@ -223,54 +170,132 @@ export async function addPathPatternToScope(
   pattern: string,
   mode: "modify" | "read_only"
 ): Promise<void> {
-  const target = await resolveContractFile(root, session);
+  await mutateContractFile(root, () => session, onReload, (doc, repoPath) => {
+    const contractName = String(doc.get("name") ?? repoPath);
+    const modify = readStringList(doc, ["scope", "modify"]);
+    const readOnly = readStringList(doc, ["scope", "read_only"]);
+
+    if (mode === "modify") {
+      const nextReadOnly = readOnly.filter((p) => p !== pattern);
+      if (patternCoversTarget(pattern, nextReadOnly)) {
+        const exclusion = `!${pattern}`;
+        if (!nextReadOnly.includes(exclusion)) nextReadOnly.push(exclusion);
+      }
+      const nextModify = modify.filter((p) => p !== `!${pattern}`);
+      if (!nextModify.includes(pattern)) nextModify.push(pattern);
+      setStringList(doc, ["scope", "modify"], nextModify);
+      if (readOnly.length > 0 || nextReadOnly.length > 0) {
+        setStringList(doc, ["scope", "read_only"], nextReadOnly);
+      }
+      return { changed: true, reason: `add pattern ${pattern} to modify` };
+    }
+
+    const filteredModify = modify.filter((p) => p !== pattern);
+    if (filteredModify.length !== modify.length && !filteredModify.some((p) => !p.startsWith("!"))) {
+      void vscode.window.showWarningMessage(
+        `Cannot remove "${pattern}" from scope.modify because it is the only modify pattern in ${contractName}.`
+      );
+      return { changed: false };
+    }
+    const nextReadOnly = readOnly.filter((p) => p !== `!${pattern}`);
+    if (!nextReadOnly.includes(pattern)) nextReadOnly.push(pattern);
+    if (filteredModify.length !== modify.length) {
+      setStringList(doc, ["scope", "modify"], filteredModify);
+    }
+    setStringList(doc, ["scope", "read_only"], nextReadOnly);
+    return { changed: true, reason: `mark pattern ${pattern} read_only` };
+  });
+}
+
+async function mutateContractFile(
+  root: string,
+  getSession: () => ContractSession | undefined,
+  onReload: () => Promise<void>,
+  mutator: (doc: Document, repoPath: string) => MutateResult
+): Promise<void> {
+  const initialSession = getSession();
+  const target = await resolveContractFile(root, initialSession);
   if (!target) return;
 
   const contractAbsPath = path.join(root, target.repoPath);
-  const rawYaml = await fs.readFile(contractAbsPath, "utf8");
-  const parsed = (parse(rawYaml) ?? {}) as ScopeContract;
+  let shouldReload = false;
+  let infoMessage: string | undefined;
 
-  if (!parsed.scope) parsed.scope = {};
-  if (!Array.isArray(parsed.scope.modify)) parsed.scope.modify = [];
-  if (!Array.isArray(parsed.scope.read_only)) parsed.scope.read_only = [];
-
-  if (mode === "modify") {
-    parsed.scope.read_only = parsed.scope.read_only.filter((p) => p !== pattern);
-    if (matchesPatterns(pattern, parsed.scope.read_only)) {
-      const exclusion = `!${pattern}`;
-      if (!parsed.scope.read_only.includes(exclusion)) {
-        parsed.scope.read_only.push(exclusion);
-      }
-    }
-    parsed.scope.modify = parsed.scope.modify.filter((p) => p !== `!${pattern}`);
-    if (!parsed.scope.modify.includes(pattern)) {
-      parsed.scope.modify.push(pattern);
-    }
-  } else {
-    const filteredModify = parsed.scope.modify.filter((p) => p !== pattern);
-    if (filteredModify.some((p) => !p.startsWith("!"))) {
-      parsed.scope.modify = filteredModify;
-    } else if (filteredModify.length !== parsed.scope.modify.length) {
-      void vscode.window.showWarningMessage(
-        `Cannot remove "${pattern}" from scope.modify because it is the only modify pattern in ${parsed.name ?? target.repoPath}.`
-      );
+  await withRepoLock(root, async () => {
+    const rawYaml = await fs.readFile(contractAbsPath, "utf8");
+    const doc = parseDocument(rawYaml);
+    if (doc.errors.length > 0) {
+      void vscode.window.showErrorMessage(`Cannot update invalid YAML in ${target.repoPath}: ${doc.errors[0].message}`);
       return;
     }
-    parsed.scope.read_only = parsed.scope.read_only.filter((p) => p !== `!${pattern}`);
-    if (!parsed.scope.read_only.includes(pattern)) {
-      parsed.scope.read_only.push(pattern);
+
+    const outcome = mutator(doc, target.repoPath);
+    if (!outcome.changed) return;
+
+    const validated = contractSchema.safeParse(doc.toJS());
+    if (!validated.success) {
+      const details = validated.error.issues.map((issue) => `${issue.path.join(".") || "contract"}: ${issue.message}`).join("; ");
+      void vscode.window.showErrorMessage(`Contract update rejected (would produce invalid YAML): ${details}`);
+      return;
     }
-  }
 
-  const nextYaml = validateAndStringifyContract(parsed);
-  if (!nextYaml) return;
-  await fs.writeFile(contractAbsPath, nextYaml, "utf8");
+    const nextYaml = doc.toString();
+    await fs.writeFile(contractAbsPath, nextYaml, "utf8");
 
-  if (session && session.activeContract === target.repoPath) {
-    const synced = await syncBaselineContract(root, session, target.repoPath, rawYaml, contractAbsPath);
-    if (!synced) return;
+    const session = getSession();
+    if (session && session.activeContract === target.repoPath) {
+      const synced = await syncBaselineContractLocked(root, session, target.repoPath, rawYaml, contractAbsPath, outcome.reason);
+      if (!synced) return;
+      shouldReload = true;
+    }
+    infoMessage = outcome.message;
+  });
+
+  if (shouldReload) {
     await onReload();
   }
+  if (infoMessage) {
+    void vscode.window.showInformationMessage(infoMessage);
+  }
+}
+
+function readStringList(doc: Document, pathSegments: string[]): string[] {
+  const node = doc.getIn(pathSegments, true);
+  if (isSeq(node)) {
+    return node.items
+      .map((item) => (typeof item === "object" && item !== null && "value" in item ? String(item.value) : String(item)))
+      .filter((s) => s.length > 0);
+  }
+  const raw = doc.getIn(pathSegments);
+  return Array.isArray(raw) ? raw.map((v) => String(v)) : [];
+}
+
+function setStringList(doc: Document, pathSegments: string[], values: string[]): void {
+  const node = doc.getIn(pathSegments, true);
+  if (isSeq(node)) {
+    const seq = doc.createNode(values);
+    seq.flow = node.flow;
+    doc.setIn(pathSegments, seq);
+    return;
+  }
+  doc.setIn(pathSegments, doc.createNode(values));
+}
+
+function patternCoversTarget(target: string, patterns: string[]): boolean {
+  const normalizedTarget = target.replace(/\\/g, "/");
+  if (matchesPatterns(normalizedTarget, patterns)) return true;
+  // When target itself is a glob (e.g. "src/foo/**"), probe a synthetic child path inside it.
+  if (/[*?[{]/.test(normalizedTarget)) {
+    const probe = normalizedTarget
+      .replace(/\/\*\*$/, "/__probe__.ts")
+      .replace(/\*$/, "__probe__.ts");
+    const positive = patterns.filter((p) => !p.startsWith("!"));
+    const negative = patterns.filter((p) => p.startsWith("!")).map((p) => p.slice(1));
+    const matchesPos = positive.some((p) => picomatch.isMatch(probe, p.replace(/\\/g, "/"), { dot: true }));
+    const matchesNeg = negative.some((p) => picomatch.isMatch(probe, p.replace(/\\/g, "/"), { dot: true }));
+    return matchesPos && !matchesNeg;
+  }
+  return false;
 }
 
 async function resolveContractFile(
@@ -312,38 +337,38 @@ async function resolveContractFile(
   return selected ? { repoPath: selected.repoPath } : undefined;
 }
 
-function validateAndStringifyContract(parsed: ScopeContract): string | undefined {
-  const result = contractSchema.safeParse(parsed);
-  if (!result.success) {
-    const details = result.error.issues.map((issue) => `${issue.path.join(".") || "contract"}: ${issue.message}`).join("; ");
-    void vscode.window.showErrorMessage(`Contract update rejected (would produce invalid YAML): ${details}`);
-    return undefined;
-  }
-  return stringify(parsed);
-}
-
-async function syncBaselineContract(
+async function syncBaselineContractLocked(
   root: string,
   session: ContractSession,
   contractRepoPath: string,
   previousYaml: string,
-  contractAbsPath: string
+  contractAbsPath: string,
+  reason: string
 ): Promise<boolean> {
   try {
-    await withRepoLock(root, async () => {
-      const blobSha = (await gitText(root, ["hash-object", "-w", contractRepoPath])).trim();
-      const currentBaseTree = policyTreeHash(session);
-      const newBaseTree = await updateContractInBaseline(root, currentBaseTree, contractRepoPath, blobSha);
-      session.baselineTreeHash = newBaseTree;
-      session.originalBaselineTreeHash = newBaseTree;
-      if (session.baselineRef) {
-        await gitText(root, ["update-ref", session.baselineRef, newBaseTree]);
+    const blobSha = (await gitText(root, ["hash-object", "-w", contractRepoPath])).trim();
+    const currentBaseTree = policyTreeHash(session);
+    const newBaseTree = await updateContractInBaseline(root, currentBaseTree, contractRepoPath, blobSha);
+
+    // Keep originalBaselineTreeHash and originalBaselineRef strictly immutable for auditability.
+    if (!session.originalBaselineTreeHash) {
+      session.originalBaselineTreeHash = session.baselineTreeHash;
+    }
+    session.amendedPolicyTreeHash = newBaseTree;
+    const amendedRef = session.amendedPolicyRef ?? `refs/intent-contract/baselines/amended-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`;
+    await gitText(root, ["update-ref", amendedRef, newBaseTree]);
+    session.amendedPolicyRef = amendedRef;
+    session.amendments = [
+      ...(session.amendments ?? []),
+      {
+        timestamp: new Date().toISOString(),
+        path: contractRepoPath,
+        previousTree: currentBaseTree,
+        newTree: newBaseTree,
+        reason
       }
-      if (session.originalBaselineRef && session.originalBaselineRef !== session.baselineRef) {
-        await gitText(root, ["update-ref", session.originalBaselineRef, newBaseTree]);
-      }
-      await writeSession(root, session);
-    });
+    ];
+    await writeSession(root, session);
     return true;
   } catch (err) {
     await fs.writeFile(contractAbsPath, previousYaml, "utf8").catch(() => {});
@@ -353,4 +378,3 @@ async function syncBaselineContract(
     return false;
   }
 }
-

@@ -35,7 +35,7 @@ vi.mock("vscode", () => ({
 import * as vscode from "vscode";
 import { addFileToScope, markFileReadOnly } from "../../src/ui/scopeHelpers";
 import { writeSession, readSession, type ContractSession } from "../../src/state/session";
-import { startIntentContract } from "../../src/runtime/contracts";
+import { startIntentContract, policyTreeHash } from "../../src/runtime/contracts";
 
 const tempDirs: string[] = [];
 
@@ -98,7 +98,7 @@ describe("scopeHelpers integrity guards", () => {
     expect(afterYaml).toBe(initialYaml);
   });
 
-  it("cleans up !negation overrides symmetrically when adding a file to scope.modify and updates originalBaselineRef", async () => {
+  it("cleans up !negation overrides symmetrically, preserves YAML comments, and keeps originalBaselineTreeHash immutable", async () => {
     const root = await makeTempRepo();
     await fs.mkdir(path.join(root, ".intent"), { recursive: true });
     await fs.mkdir(path.join(root, "src"), { recursive: true });
@@ -106,6 +106,7 @@ describe("scopeHelpers integrity guards", () => {
     await fs.writeFile(
       contractPath,
       [
+        "# Keep this header comment intact",
         "name: task",
         "intent: Test negation cleanup",
         "scope:",
@@ -135,7 +136,9 @@ describe("scopeHelpers integrity guards", () => {
     );
 
     expect(reloaded).toBe(true);
-    const parsed = parseYaml(await fs.readFile(contractPath, "utf8")) as {
+    const updatedYaml = await fs.readFile(contractPath, "utf8");
+    expect(updatedYaml).toContain("# Keep this header comment intact");
+    const parsed = parseYaml(updatedYaml) as {
       scope: { modify: string[]; read_only: string[] };
     };
     expect(parsed.scope.modify).not.toContain("!src/blocked.ts");
@@ -143,8 +146,11 @@ describe("scopeHelpers integrity guards", () => {
     expect(parsed.scope.read_only).not.toContain("src/blocked.ts");
 
     const updatedSession = await readSession(root);
-    expect(updatedSession?.baselineTreeHash).toBe(updatedSession?.originalBaselineTreeHash);
-    expect(updatedSession?.originalBaselineTreeHash).not.toBe(oldPolicyTree);
+    expect(updatedSession?.originalBaselineTreeHash).toBe(oldPolicyTree);
+    expect(updatedSession?.amendedPolicyTreeHash).toBeDefined();
+    expect(policyTreeHash(updatedSession!)).toBe(updatedSession?.amendedPolicyTreeHash);
+    expect(policyTreeHash(updatedSession!)).not.toBe(oldPolicyTree);
+    expect(updatedSession?.amendments).toHaveLength(1);
   });
 
   it("rolls back contract YAML on disk when syncing the active Git baseline fails", async () => {

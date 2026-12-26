@@ -32,19 +32,38 @@ export class IntentContractHoverProvider implements vscode.HoverProvider {
           : `Contract "${ctx.contract.name}"`;
 
     const md = new vscode.MarkdownString(undefined, true);
-    md.isTrusted = true;
+    md.isTrusted = {
+      enabledCommands: [
+        "intentContract.revertHunk",
+        "intentContract.restoreSymbol",
+        "intentContract.openDiff",
+        "intentContract.addFileToScope",
+        "intentContract.waiveFinding",
+        "intentContract.revertFile"
+      ]
+    };
     md.supportHtml = false;
-    md.appendMarkdown(`**Intent Contract** (${tierLabel})\n\n`);
+    md.appendMarkdown(`**Intent Contract** (${escapeMarkdownText(tierLabel)})\n\n`);
 
+    const fileArgs = encodeURIComponent(JSON.stringify([document.uri]));
     for (const f of matches) {
       const icon = f.severity === "error" ? "$(error)" : "$(warning)";
-      md.appendMarkdown(`${icon} **${f.detector}${f.rule ? ` / ${f.rule}` : ""}**: ${f.message}\n\n`);
-      const args = encodeURIComponent(JSON.stringify([f]));
+      md.appendMarkdown(`${icon} **${escapeMarkdownText(f.detector)}${f.rule ? ` / ${escapeMarkdownText(f.rule)}` : ""}**: ${escapeMarkdownText(f.message)}\n\n`);
+      const compactFinding = {
+        id: f.id,
+        file: f.file,
+        ...(f.line !== undefined ? { line: f.line } : {}),
+        detector: f.detector,
+        ...(f.rule ? { rule: f.rule } : {}),
+        severity: f.severity,
+        message: f.message.slice(0, 240)
+      };
+      const args = encodeURIComponent(JSON.stringify([compactFinding]));
       const actions: string[] = [
         `[Revert Hunk](command:intentContract.revertHunk?${args})`,
-        ...( /\.(?:[mc]?[jt]sx?)$/i.test(f.file) ? [`[Restore Symbol](command:intentContract.restoreSymbol?${args})`] : [] ),
+        ...(/\.(?:[mc]?[jt]sx?)$/i.test(f.file) ? [`[Restore Symbol](command:intentContract.restoreSymbol?${args})`] : []),
         `[Open Diff](command:intentContract.openDiff?${args})`,
-        `[Add to Scope](command:intentContract.addFileToScope)`,
+        `[Add to Scope](command:intentContract.addFileToScope?${fileArgs})`,
         `[Waive](command:intentContract.waiveFinding?${args})`,
         `[Revert File](command:intentContract.revertFile?${args})`
       ];
@@ -52,4 +71,8 @@ export class IntentContractHoverProvider implements vscode.HoverProvider {
     }
     return new vscode.Hover(md);
   }
+}
+
+function escapeMarkdownText(value: string): string {
+  return value.replace(/[\\`*_{}[\]()#+\-.!|>]/g, "\\$&");
 }

@@ -158,13 +158,13 @@ flowchart TD
   - `src/extension/helpers.ts:122, 147`: silent overwrite of `docs/architecture.*` and `.intent/<preset>.yaml`.
   - `src/extension/commands.ts:128, 163, 179` & `statusMenu.ts:61`: unconfirmed working-tree reverts (`onRevertFile`, `revertHunk`, `restoreSymbol`) and unconfirmed `stopContract`.
 - **Tasks:**
-  - [ ] Fix `dashboard.ts:454` to always render `#qaContainer` even when findings count is `0`.
-  - [ ] Fix `qaMetrics.ts:56` to `row.snapshotsChanged += 1`.
-  - [ ] Lock `hoverProvider.ts` to `{ enabledCommands: [...] }`, pass only compact `{ id, file, line }` references, and include `[document.uri]` in `addFileToScope`.
-  - [ ] Fix `quickFix.ts`: match by finding ID, set `Revert` (never `Add to Scope`) as preferred on `read_only` errors, and stop attaching `Open Dashboard` unconditionally.
-  - [ ] Update `BaselineContentProvider` to honor `?tree=`, expose `onDidChange` fired on baseline updates/switches, and surface actual Git errors.
-  - [ ] Refactor `scopeHelpers.ts` onto `yaml.parseDocument()` (comment-preserving), keep `originalBaselineTreeHash`/`originalBaselineRef` immutable, extract one locked helper using `withRepoLock()`, and fix glob overlap check.
-  - [ ] Add modal overwrite/confirm dialogs to `generateArchitectureDiagramPrompt`, `applyPresetTemplate`, `onRevertFile`, `revertHunk`, `restoreSymbol`, and `stopContract` (with a user preference for quick revert if desired).
+  - [x] Fixed `dashboard.ts:454` to always render `#qaContainer` even when findings count is `0`.
+  - [x] Fixed `qaMetrics.ts:56` to `row.snapshotsChanged += 1`.
+  - [x] Locked `hoverProvider.ts` to `{ enabledCommands: [...] }`, escaped Markdown text, passed compact `{ id, file, line, detector, rule, severity, message }` references (truncated), and included `[document.uri]` in `addFileToScope`.
+  - [x] Fixed `quickFix.ts`: matched strictly by finding ID when `diag.code` is present (exact/prefix fallback only when absent), ordered/preferred `Revert` on `read_only` / `outside_max_modify` errors, and removed unconditional `Open Dashboard`.
+  - [x] Updated `BaselineContentProvider` to honor validated hex `?tree=` query param, expose `onDidChange` / `refresh()` / `dispose()`, and distinguish missing blobs from real Git errors.
+  - [x] Refactored `scopeHelpers.ts` onto comment-preserving `yaml.parseDocument()`, kept `originalBaselineTreeHash`/`originalBaselineRef` strictly immutable (recording `amendedPolicyTreeHash`/`amendedPolicyRef`/`amendments` on `ContractSession` and honoring them in `policyTreeHash()`/`ensurePolicyBaselineRef()`/`releaseSessionBaselineRefs()`), serialized edits through a single `withRepoLock()` helper (`mutateContractFile()`), and fixed glob-vs-pattern overlap probing (`patternCoversTarget()`).
+  - [ ] *(Queued in PR 4)* Add modal overwrite/confirm dialogs to `generateArchitectureDiagramPrompt`, `applyPresetTemplate`, `onRevertFile`, `revertHunk`, `restoreSymbol`, and `stopContract` (with a user preference for quick revert if desired).
 
 ### 6.5 Agent Hooks, Auto-Update Resilience & Chat/LM Manifest
 - **Problems Verified:**
