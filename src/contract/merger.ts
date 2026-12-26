@@ -1,10 +1,54 @@
 import picomatch from "picomatch";
 import type { Contract, RawPolicyDocument } from "./schema";
 import { normalizeTaskContract } from "./schema";
-import type { ArchitectureConfig, DependenciesPolicy, ExceptionsPolicy, ForbiddenEdge, HighRiskPack } from "../detectors/types";
+import type { ArchitectureConfig, ArchitectureLayer, DependenciesPolicy, ExceptionsPolicy, ForbiddenEdge, HighRiskPack, PolicyGuards } from "../detectors/types";
 
 export const TIER1_POLICY_PATHS = [".intent/policy.yaml", ".intent/policy.yml"] as const;
 export const TIER2_QA_PATHS = [".intent/qa.yaml", ".intent/qa.yml"] as const;
+
+export const DEFAULT_ERROR_RULES = new Set<string>([
+  "symbol_scope",
+  "high_risk_files",
+  "test_weakening",
+  "tautological_tests",
+  "api_contract",
+  "migrations",
+  "read_only",
+  "outside_max_modify",
+  "read_only_symbol",
+  "symbol_not_allowed",
+  "script_changed",
+  "banned_dependency",
+  "dependency_not_allowlisted",
+  "dependency_changed",
+  "denied_license",
+  "architecture_cycle",
+  "breaking_export_removed",
+  "breaking_param_added",
+  "breaking_member_removed",
+  "openapi_endpoint_removed",
+  "graphql_breaking_change",
+  "proto_breaking_change",
+  "proto_field_tag_changed",
+  "assertion_free_test",
+  "self_mocking",
+  "mock_system_under_test",
+  "conditional_assertion",
+  "swallowed_assertion_exception",
+  "unawaited_async_assertion"
+]);
+
+const HIGH_RISK_PACK_PROBES: Record<HighRiskPack, string[]> = {
+  ci_cd: [".github/workflows/ci.yml", "CODEOWNERS", ".gitlab-ci.yml"],
+  secrets: [".env", ".env.production", "certs/server.key", "secrets/api.json"],
+  iac: ["infra/main.tf", "k8s/deploy.yaml", "helm/Chart.yaml"],
+  containers: ["Dockerfile", "docker-compose.yml"],
+  migrations: ["db/migrations/001_init.sql", "schema.prisma"],
+  api_schemas: ["openapi.yaml", "schema.graphql", "api.proto"],
+  agent_configs: [".mcp.json", "CLAUDE.md", "AGENTS.md", ".cursor/rules/intent-contract.mdc"]
+};
+
+const BROAD_WILDCARDS = new Set(["**", "**/*", "*", "./**", "./**/*"]);
 
 export class PolicyMergeError extends Error {
   public readonly violations: string[];
@@ -48,7 +92,24 @@ export function mergePolicyStack(stack: PolicyStack): MergedPolicyResult {
   const upstreamNonWaivable = uniqueStrings(
     upstreamDocs.flatMap((doc) => doc.exceptions?.non_waivable_rules ?? [])
   );
-  const upstreamIgnore = new Set(upstreamDocs.flatMap((doc) => doc.ignore ?? []));
+  const upstreamIgnore = uniqueStrings(upstreamDocs.flatMap((doc) => doc.ignore ?? []));
+  const upstreamIgnoreSet = new Set(upstreamIgnore);
+  const upstreamHighRiskInclude = uniqueStrings(upstreamDocs.flatMap((doc) => doc.high_risk?.include ?? []));
+  const upstreamHighRiskPacks = uniqueStrings(upstreamDocs.flatMap((doc) => doc.high_risk?.packs ?? [])) as HighRiskPack[];
+  const upstreamMaxModifyLists = upstreamDocs
+    .map((doc) => doc.scope.max_modify ?? [])
+    .filter((list) => list.length > 0);
+  const upstreamMaxModify = upstreamMaxModifyLists.length > 0
+    ? upstreamMaxModifyLists[upstreamMaxModifyLists.length - 1]
+    : undefined;
+  const upstreamAllowedWarnings = uniqueStrings(
+    upstreamDocs.flatMap((doc) =>
+      Object.entries(doc.severity_overrides ?? {})
+        .filter(([, sev]) => sev === "warning")
+        .map(([rule]) => rule)
+    )
+  );
+  const upstreamAllowedWarningsSet = new Set(upstreamAllowedWarnings);
   const taskIgnore = taskDoc.ignore ?? [];
 
   for (const doc of upstreamDocs) {
@@ -76,19 +137,44 @@ export function mergePolicyStack(stack: PolicyStack): MergedPolicyResult {
     ) {
       violations.push("architecture.default_policy: task contract cannot weaken \"deny_unlisted_edges\" to \"allow_unless_forbidden\".");
     }
-    // Task cannot exclude upstream high_risk.include patterns.
-    for (const excludePattern of taskDoc.high_risk?.exclude ?? []) {
-      const conflicts = (doc.high_risk?.include ?? []).some((inc) =>
-        inc === excludePattern || picomatch.isMatch(inc, excludePattern, { dot: true })
-      );
-      if (conflicts) {
-        violations.push(`high_risk.exclude: pattern "${excludePattern}" attempts to weaken upstream high_risk.include.`);
+    // Task cannot override an upstream debt_baseline with a different file.
+    if (
+      doc.architecture?.debt_baseline &&
+      taskDoc.architecture?.debt_baseline &&
+      doc.architecture.debt_baseline !== taskDoc.architecture.debt_baseline
+    ) {
+      violations.push(`architecture.debt_baseline: task contract cannot replace upstream baseline "${doc.architecture.debt_baseline}".`);
+    }
+    // Task cannot widen an upstream layer's allowed dependencies.
+    for (const taskLayer of taskDoc.architecture?.layers ?? []) {
+      const upstreamLayer = doc.architecture?.layers?.find((l) => l.name === taskLayer.name);
+      if (!upstreamLayer) continue;
+      const upstreamAllowed = new Set(upstreamLayer.can_depend_on);
+      const widened = taskLayer.can_depend_on.filter((dep) => !upstreamAllowed.has(dep));
+      if (widened.length > 0) {
+        violations.push(
+          `architecture.layers[${taskLayer.name}].can_depend_on: task contract cannot add [${widened.join(", ")}] beyond upstream policy.`
+        );
       }
     }
-    // Task cannot ignore upstream read_only paths.
+    // Task cannot exclude upstream high_risk.include patterns or upstream pack probes.
+    for (const excludePattern of taskDoc.high_risk?.exclude ?? []) {
+      const conflictsInclude = (doc.high_risk?.include ?? []).some((inc) =>
+        patternsOverlapForBypass(inc, excludePattern)
+      );
+      const conflictsPack = (doc.high_risk?.packs ?? []).some((pack) =>
+        HIGH_RISK_PACK_PROBES[pack].some((probe) => picomatch.isMatch(probe, excludePattern, { dot: true }))
+      );
+      if (conflictsInclude || conflictsPack || BROAD_WILDCARDS.has(excludePattern.trim())) {
+        violations.push(`high_risk.exclude: pattern "${excludePattern}" attempts to weaken upstream high_risk policy.`);
+      }
+    }
+    // Task cannot ignore upstream read_only paths (or catch-all globs when upstream tiers exist).
     for (const ignorePattern of taskIgnore) {
-      if (upstreamIgnore.has(ignorePattern)) continue;
-      if (upstreamReadOnly.some((ro) => ro === ignorePattern || picomatch.isMatch(ro, ignorePattern, { dot: true }))) {
+      if (upstreamIgnoreSet.has(ignorePattern)) continue;
+      const conflictsRo = upstreamReadOnly.some((ro) => patternsOverlapForBypass(ro, ignorePattern));
+      const conflictsImplicit = ignorePattern === ".intent" || ignorePattern.startsWith(".intent/");
+      if (conflictsRo || conflictsImplicit || BROAD_WILDCARDS.has(ignorePattern.trim())) {
         violations.push(`ignore: task contract cannot ignore upstream read_only path pattern "${ignorePattern}".`);
       }
     }
@@ -102,12 +188,21 @@ export function mergePolicyStack(stack: PolicyStack): MergedPolicyResult {
     }
   }
 
-  // Task cannot flip upstream allow_exceptions: false -> true when any upstream tier forbids exceptions.
-  if (upstreamDocs.some((doc) => doc.allow_exceptions === false && doc.exceptions !== undefined) && taskDoc.allow_exceptions) {
+  // Task cannot downgrade built-in default-error rules to warning when upstream tiers exist (unless upstream explicitly allowed warning).
+  if (upstreamDocs.length > 0) {
+    for (const [rule, taskSeverity] of Object.entries(taskDoc.severity_overrides ?? {})) {
+      if (taskSeverity === "warning" && DEFAULT_ERROR_RULES.has(rule) && !upstreamAllowedWarningsSet.has(rule)) {
+        violations.push(`severity_overrides.${rule}: task contract cannot downgrade built-in error rule "${rule}" to "warning".`);
+      }
+    }
+  }
+
+  // Task cannot flip upstream allow_exceptions: false -> true when ANY upstream tier sets allow_exceptions: false.
+  if (upstreamDocs.some((doc) => doc.allow_exceptions === false) && taskDoc.allow_exceptions) {
     violations.push("allow_exceptions: task contract cannot enable exceptions when an upstream policy explicitly sets allow_exceptions: false.");
   }
 
-  // If upstream defines architecture layers/diagram and forbids architecture_drift, task cannot weaken allow_exceptions for non_waivable rules.
+  // If upstream defines non_waivable_rules, empty task list does not clear them.
   if (taskDoc.exceptions?.non_waivable_rules?.length === 0 && upstreamNonWaivable.length > 0) {
     warnings.push("Task contract specified empty non_waivable_rules; upstream non_waivable_rules remain enforced.");
   }
@@ -121,6 +216,7 @@ export function mergePolicyStack(stack: PolicyStack): MergedPolicyResult {
   const mergedReadOnlySymbols = uniqueStrings([...upstreamReadOnlySymbols, ...(taskDoc.scope.read_only_symbols ?? [])]);
   const mergedForbid = uniqueStrings([...upstreamForbid, ...(taskDoc.forbid ?? [])]) as Contract["forbid"];
   const mergedModify = taskDoc.scope.modify ?? ["**/*"];
+  const mergedMaxModify = upstreamMaxModify ?? taskDoc.scope.max_modify;
 
   // Narrow modify_symbols via intersection when multiple tiers define explicit non-empty allowlists.
   const modifySymbolLists = allDocs
@@ -166,12 +262,25 @@ export function mergePolicyStack(stack: PolicyStack): MergedPolicyResult {
     ? Boolean(taskDoc.allow_exceptions)
     : upstreamDocs.every((doc) => doc.allow_exceptions) && Boolean(taskDoc.allow_exceptions);
 
+  const guards: PolicyGuards | undefined = upstreamDocs.length > 0
+    ? {
+      upstreamReadOnly,
+      ...(upstreamMaxModify ? { upstreamMaxModify: [...upstreamMaxModify] } : {}),
+      upstreamHighRiskInclude,
+      upstreamHighRiskPacks,
+      upstreamIgnore,
+      upstreamNonWaivableRules: upstreamNonWaivable,
+      upstreamAllowedWarnings
+    }
+    : undefined;
+
   const base = normalizeTaskContract(taskDoc);
   const contract: Contract = {
     ...base,
     schema_version: upstreamDocs.length > 0 ? 2 : taskDoc.schema_version,
     scope: {
       modify: mergedModify,
+      ...(mergedMaxModify ? { max_modify: [...mergedMaxModify] } : {}),
       read_only: mergedReadOnly,
       modify_symbols: mergedModifySymbols,
       ...(mergedReadOnlySymbols.length > 0 ? { read_only_symbols: mergedReadOnlySymbols } : {})
@@ -185,10 +294,37 @@ export function mergePolicyStack(stack: PolicyStack): MergedPolicyResult {
     ...(Object.keys(mergedSeverityOverrides).length > 0 ? { severity_overrides: mergedSeverityOverrides } : {}),
     ...(mergedRequireTests ? { require_tests_for_changes: true } : {}),
     ...(mergedRequirements.length > 0 ? { requirements: mergedRequirements } : {}),
-    allow_exceptions: mergedAllowExceptions
+    allow_exceptions: mergedAllowExceptions,
+    ...(guards ? { _guards: guards } : {})
   };
 
   return { contract, activeTiers, warnings };
+}
+
+function patternsOverlapForBypass(upstreamPattern: string, downstreamPattern: string): boolean {
+  const up = upstreamPattern.replace(/\\/g, "/").trim();
+  const down = downstreamPattern.replace(/\\/g, "/").trim();
+  if (!up || !down || up.startsWith("!") || down.startsWith("!")) return false;
+  if (up === down) return true;
+  if (picomatch.isMatch(up, down, { dot: true }) || picomatch.isMatch(down, up, { dot: true })) {
+    return true;
+  }
+  const upPrefix = staticGlobPrefix(up);
+  const downPrefix = staticGlobPrefix(down);
+  if (upPrefix && downPrefix && (isPathPrefix(upPrefix, downPrefix) || isPathPrefix(downPrefix, upPrefix))) {
+    return true;
+  }
+  return false;
+}
+
+function isPathPrefix(parent: string, child: string): boolean {
+  return child === parent || child.startsWith(`${parent}/`);
+}
+
+function staticGlobPrefix(pattern: string): string {
+  const match = pattern.search(/[*?[{]/);
+  const raw = match === -1 ? pattern : pattern.slice(0, match);
+  return raw.replace(/\/+$/, "");
 }
 
 function mergeArchitecture(docs: RawPolicyDocument[]): ArchitectureConfig | undefined {
@@ -202,10 +338,27 @@ function mergeArchitecture(docs: RawPolicyDocument[]): ArchitectureConfig | unde
     ? "deny_unlisted_edges"
     : "allow_unless_forbidden";
 
-  // Upstream diagram/layers take precedence if present; otherwise downstream fills in.
+  // Upstream diagram/debt_baseline take precedence; layers merge additively across all tiers.
   const diagram = configs.find((cfg) => cfg.diagram)?.diagram;
-  const layers = configs.find((cfg) => cfg.layers && cfg.layers.length > 0)?.layers;
   const debtBaseline = configs.find((cfg) => cfg.debt_baseline)?.debt_baseline;
+
+  const mergedLayerMap = new Map<string, ArchitectureLayer>();
+  for (const cfg of configs) {
+    for (const layer of cfg.layers ?? []) {
+      const existing = mergedLayerMap.get(layer.name);
+      if (!existing) {
+        mergedLayerMap.set(layer.name, {
+          name: layer.name,
+          globs: [...layer.globs],
+          can_depend_on: [...layer.can_depend_on]
+        });
+      } else {
+        // Keep upstream allowed dependencies strictly; merge additional globs conservatively.
+        existing.globs = uniqueStrings([...existing.globs, ...layer.globs]);
+      }
+    }
+  }
+  const layers = mergedLayerMap.size > 0 ? [...mergedLayerMap.values()] : undefined;
 
   const nodeMappings: Record<string, string[]> = {};
   for (const cfg of configs) {
@@ -235,9 +388,13 @@ function mergeArchitecture(docs: RawPolicyDocument[]): ArchitectureConfig | unde
     .filter((value): value is number => typeof value === "number" && value > 0);
   const maxFanOut = fanOutValues.length > 0 ? Math.min(...fanOutValues) : undefined;
 
-  const mode = configs.find((cfg) => cfg.mode)?.mode ?? (
-    diagram && layers?.length ? "hybrid" : diagram ? "diagram" : "layered"
-  );
+  const mode: ArchitectureConfig["mode"] = diagram && layers?.length
+    ? "hybrid"
+    : diagram
+      ? "diagram"
+      : layers?.length
+        ? "layered"
+        : configs.find((cfg) => cfg.mode)?.mode ?? "layered";
 
   const rules = (noCycles || publicApiEnabled || maxFanOut !== undefined)
     ? {

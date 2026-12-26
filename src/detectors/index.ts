@@ -2,7 +2,7 @@ import picomatch from "picomatch";
 import type { Contract, Finding, ParsedDiff } from "./types";
 import { detectApiBreakingChanges } from "./apiContract";
 import { detectDeniedLicenses, detectDependencies } from "./dependencies";
-import { detectHighRiskFiles } from "./highRisk";
+import { detectHighRiskFiles, isUpstreamProtectedHighRiskFile } from "./highRisk";
 import { detectDestructiveMigrations } from "./migrations";
 import { detectScope } from "./scope";
 import { detectSymbolScope } from "./symbolScope";
@@ -20,12 +20,25 @@ export interface DetailedWorkspaceDetection {
 
 export function applyContractPolicyAdjustments(findings: Finding[], contract: Contract): Finding[] {
   let result = findings;
+  const guards = contract._guards;
   if (contract.ignore && contract.ignore.length > 0) {
     result = result.filter((f) => {
       const normalized = f.file.replace(/\\/g, "/");
-      return !contract.ignore!.some((pattern) =>
+      const matchedIgnore = contract.ignore!.some((pattern) =>
         picomatch.isMatch(normalized, pattern.replace(/\\/g, "/"), { dot: true })
       );
+      if (!matchedIgnore) return true;
+      if (!guards) return false;
+      // Upstream ignore may suppress normally; task ignore cannot suppress protected findings.
+      const matchedUpstreamIgnore = guards.upstreamIgnore.some((pattern) =>
+        picomatch.isMatch(normalized, pattern.replace(/\\/g, "/"), { dot: true })
+      );
+      if (matchedUpstreamIgnore) return false;
+      const isProtectedScope = f.rule === "read_only" || f.rule === "outside_max_modify";
+      const isProtectedHighRisk = f.detector === "high_risk_files" && isUpstreamProtectedHighRiskFile(normalized, contract);
+      const isProtectedNonWaivable = guards.upstreamNonWaivableRules.includes(f.detector)
+        || (f.rule ? guards.upstreamNonWaivableRules.includes(f.rule) : false);
+      return isProtectedScope || isProtectedHighRisk || isProtectedNonWaivable;
     });
   }
   if (contract.severity_overrides && Object.keys(contract.severity_overrides).length > 0) {
@@ -33,6 +46,13 @@ export function applyContractPolicyAdjustments(findings: Finding[], contract: Co
       const ruleOverride = finding.rule ? contract.severity_overrides![finding.rule] : undefined;
       const override = ruleOverride ?? contract.severity_overrides![finding.detector];
       if (override === "error" || override === "warning") {
+        // Under multi-tier policy, downstream overrides cannot downgrade built-in error findings
+        // unless an upstream tier explicitly permitted warning for that rule/detector.
+        if (guards && finding.severity === "error" && override === "warning") {
+          const allowedWarnings = new Set(guards.upstreamAllowedWarnings);
+          const allowed = (finding.rule && allowedWarnings.has(finding.rule)) || allowedWarnings.has(finding.detector);
+          if (!allowed) return finding;
+        }
         return { ...finding, severity: override };
       }
       return finding;

@@ -16,6 +16,16 @@ import {
 } from "./merger";
 import { gitBuffer } from "../git/cli";
 
+export class PolicyParseError extends Error {
+  public readonly fileName: string;
+
+  constructor(fileName: string, message: string) {
+    super(message);
+    this.name = "PolicyParseError";
+    this.fileName = fileName;
+  }
+}
+
 export async function loadContract(filePath: string): Promise<Contract> {
   const source = await fs.readFile(filePath, "utf8");
   return parseContract(source, path.basename(filePath));
@@ -26,14 +36,14 @@ export function parsePolicyDocument(source: string, fileName = "contract.yaml"):
   try {
     value = parse(source);
   } catch (error) {
-    throw new Error(`Invalid YAML in ${fileName}: ${errorMessage(error)}`);
+    throw new PolicyParseError(fileName, `Invalid YAML in ${fileName}: ${errorMessage(error)}`);
   }
   const result = contractSchema.safeParse(value);
   if (!result.success) {
     const details = result.error.issues
       .map((issue) => `${issue.path.join(".") || "contract"}: ${issue.message}`)
       .join("; ");
-    throw new Error(`Invalid contract in ${fileName}: ${details}`);
+    throw new PolicyParseError(fileName, `Invalid contract in ${fileName}: ${details}`);
   }
   return result.data;
 }
@@ -66,6 +76,17 @@ export async function loadEffectiveContractFromTree(
   return mergePolicyStack(stack);
 }
 
+function isCanonicalTierPath(relativePath: string): boolean {
+  const normalized = relativePath.replace(/\\/g, "/");
+  return (TIER1_POLICY_PATHS as readonly string[]).includes(normalized)
+    || (TIER2_QA_PATHS as readonly string[]).includes(normalized);
+}
+
+function isMissingGitBlobError(error: unknown): boolean {
+  const msg = errorMessage(error);
+  return /does not exist in|Not a valid object name|exists on disk, but not in|fatal: Path '.*' does not exist/i.test(msg);
+}
+
 async function readTierFromTree(
   root: string,
   policyTree: string,
@@ -75,14 +96,16 @@ async function readTierFromTree(
   const normalizedActive = activeContractFile.replace(/\\/g, "/");
   for (const candidate of candidates) {
     if (candidate === normalizedActive) return undefined;
+    let buffer: Buffer;
     try {
-      const buffer = await gitBuffer(root, ["cat-file", "blob", `${policyTree}:${candidate}`]);
-      const document = parsePolicyDocument(buffer.toString("utf8"), candidate);
-      if (document.tier === "policy" || document.tier === "qa" || candidate.includes("policy.") || candidate.includes("qa.")) {
-        return { path: candidate, document };
-      }
-    } catch {
-      continue;
+      buffer = await gitBuffer(root, ["cat-file", "blob", `${policyTree}:${candidate}`]);
+    } catch (error) {
+      if (isMissingGitBlobError(error)) continue;
+      throw error;
+    }
+    const document = parsePolicyDocument(buffer.toString("utf8"), candidate);
+    if (document.tier === "policy" || document.tier === "qa" || isCanonicalTierPath(candidate)) {
+      return { path: candidate, document };
     }
   }
   return undefined;
@@ -117,7 +140,7 @@ async function readTierFromDisk(
     try {
       const raw = await fs.readFile(path.join(root, candidate), "utf8");
       const document = parsePolicyDocument(raw, candidate);
-      if (document.tier === "policy" || document.tier === "qa" || candidate.includes("policy.") || candidate.includes("qa.")) {
+      if (document.tier === "policy" || document.tier === "qa" || isCanonicalTierPath(candidate)) {
         return { path: candidate, document };
       }
     } catch (error) {
@@ -144,6 +167,8 @@ export async function discoverContracts(root: string): Promise<string[]> {
 
   const taskContracts: string[] = [];
   for (const file of files) {
+    const relative = path.relative(root, file).replace(/\\/g, "/");
+    if (isCanonicalTierPath(relative)) continue;
     try {
       const raw = await fs.readFile(file, "utf8");
       const doc = parse(raw) as Record<string, unknown> | null;

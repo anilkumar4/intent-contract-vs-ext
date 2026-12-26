@@ -27,6 +27,17 @@ export function detectScope(changes: FileChange[], contract: Contract): Finding[
           "Restore this file to the captured baseline or obtain explicit approval to change this read-only path.",
           normalized
         ));
+      } else if (
+        (contract._guards?.upstreamMaxModify ?? contract.scope.max_modify) &&
+        !matchesPatterns(normalized, (contract._guards?.upstreamMaxModify ?? contract.scope.max_modify)!)
+      ) {
+        findings.push(makeFinding(
+          "scope", normalized, "outside_max_modify", diffEvidence(change), "error",
+          `File exceeds the upstream policy scope.max_modify boundary`,
+          changedLine(change),
+          "Move the change inside upstream scope.max_modify or request an upstream policy update.",
+          normalized
+        ));
       } else if (!matchesPatterns(normalized, contract.scope.modify)) {
         findings.push(makeFinding(
           "scope", normalized, "outside_modify", diffEvidence(change), "warning",

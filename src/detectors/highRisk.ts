@@ -30,6 +30,18 @@ export function detectHighRiskFiles(changes: FileChange[], contract: Contract): 
 export function highRiskRule(file: string, contract?: Contract): string | undefined {
   const normalized = file.replace(/\\/g, "/");
   const basename = path.posix.basename(normalized);
+  const guards = contract?._guards;
+
+  // Upstream policy high-risk includes and packs cannot be bypassed by task high_risk.exclude.
+  if (guards) {
+    if (guards.upstreamHighRiskInclude.some((pattern) => picomatch.isMatch(normalized, pattern.replace(/\\/g, "/"), { dot: true }))) {
+      return "custom_high_risk";
+    }
+    for (const pack of guards.upstreamHighRiskPacks) {
+      const rule = matchHighRiskPack(normalized, basename, pack);
+      if (rule) return rule;
+    }
+  }
 
   if (contract?.high_risk?.exclude?.some((pattern) => picomatch.isMatch(normalized, pattern.replace(/\\/g, "/"), { dot: true }))) {
     return undefined;
@@ -54,6 +66,17 @@ export function highRiskRule(file: string, contract?: Contract): string | undefi
     ?? matchHighRiskPack(normalized, basename, "containers")
     ?? matchHighRiskPack(normalized, basename, "agent_configs")
     ?? (isLockfile(normalized) ? "lockfile" : undefined);
+}
+
+export function isUpstreamProtectedHighRiskFile(file: string, contract: Contract): boolean {
+  const guards = contract._guards;
+  if (!guards) return false;
+  const normalized = file.replace(/\\/g, "/");
+  const basename = path.posix.basename(normalized);
+  if (guards.upstreamHighRiskInclude.some((pattern) => picomatch.isMatch(normalized, pattern.replace(/\\/g, "/"), { dot: true }))) {
+    return true;
+  }
+  return guards.upstreamHighRiskPacks.some((pack) => Boolean(matchHighRiskPack(normalized, basename, pack)));
 }
 
 function matchHighRiskPack(normalized: string, basename: string, pack: HighRiskPack): string | undefined {

@@ -83,6 +83,16 @@ export type HighRiskPack =
   | "api_schemas"
   | "agent_configs";
 
+export interface PolicyGuards {
+  upstreamReadOnly: string[];
+  upstreamMaxModify?: string[];
+  upstreamHighRiskInclude: string[];
+  upstreamHighRiskPacks: HighRiskPack[];
+  upstreamIgnore: string[];
+  upstreamNonWaivableRules: string[];
+  upstreamAllowedWarnings: string[];
+}
+
 export interface Contract {
   schema_version?: 1 | 2;
   tier?: "policy" | "qa" | "task";
@@ -90,6 +100,7 @@ export interface Contract {
   intent: string;
   scope: {
     modify: string[];
+    max_modify?: string[];
     read_only: string[];
     modify_symbols?: string[];
     read_only_symbols?: string[];
@@ -115,6 +126,8 @@ export interface Contract {
   require_tests_for_changes?: boolean;
   requirements?: string[];
   allow_exceptions: boolean;
+  /** Runtime-only upstream policy metadata populated by mergePolicyStack(). */
+  _guards?: PolicyGuards;
 }
 
 export interface DiffLine {

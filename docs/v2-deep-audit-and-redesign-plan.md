@@ -107,14 +107,15 @@ flowchart TD
   - `src/contract/loader.ts:77-87`: `readTierFromTree()` uses `catch { continue; }`, silently swallowing malformed `.intent/policy.yaml` / `qa.yaml` (fail-open!). Line 82 also matches by filename even when `tier` is omitted, diverging from `discoverContracts()` (`loader.ts:149-151`).
   - `src/contract/schema.ts:1, 81, 127-130, 151-164`: imports legacy `zod/v3` despite `zod ^4.6.7`, leaves `scope.modify` untrimmed / allows negation-only `["!foo"]`, allows `hybrid` to omit either `diagram` or `layers`, leaves an empty `if` block (`:151-153`), and accepts ReDoS-vulnerable `require_ticket_pattern`.
 - **Tasks:**
-  - [ ] Fix `merger.ts` to evaluate **runtime-time suppression precedence** (never allow downstream `ignore` / `high_risk.exclude` to exempt files matched by upstream `read_only`, `high_risk.include`, or `high_risk.packs` — enforce directly against matched paths during detection AND reject obvious literal/subset overrides at merge time).
-  - [ ] Lock built-in default-error rule severities in `merger.ts` unless upstream explicitly permits downgrade.
-  - [ ] Always reject `allow_exceptions: false -> true` regardless of whether `exceptions` is defined.
-  - [ ] Merge `architecture.layers`, `forbid_edges`, `rules`, `node_mappings`, and `diagram` additively across tiers (never drop Tier 2/3 layers).
-  - [ ] Make `readTierFromTree()` fail closed with an explicit `PolicyParseError`, and align tier discovery predicates between `loader.ts:82` and `discoverContracts()`.
-  - [ ] Add `scope.max_modify` optional upstream narrowing rule (preventing tasks from widening `scope.modify` beyond team-approved directories).
-  - [ ] Tighten `schema.ts`: trim `scope.modify`, reject negation-only patterns, validate `hybrid` rules, add safe-regex check on `require_ticket_pattern`, remove empty stub block.
-- **Verification:** Add adversarial policy-bypass regression tests in `test/core/phase6-policy.test.ts` (glob subset bypass, pack exclude, default-error downgrade, malformed Tier 1 fail-closed, `allow_exceptions` flip).
+  - [x] Fixed `merger.ts` with runtime-time suppression precedence (`PolicyGuards` attached by `mergePolicyStack()`), path-segment `isPathPrefix` overlap detection, and `highRiskRule()` checking upstream `high_risk.include`/`packs` before task `high_risk.exclude`.
+  - [x] Locked built-in default-error rule severities in `merger.ts` (`DEFAULT_ERROR_RULES`) and enforced runtime downgrade prevention in `applyContractPolicyAdjustments()` unless explicitly permitted upstream.
+  - [x] Always reject `allow_exceptions: false -> true` regardless of whether upstream defines `exceptions`.
+  - [x] Merged `architecture.layers`, `forbid_edges`, `rules`, `node_mappings`, and `diagram` additively across tiers (auto-promoting `diagram` + `layers` to `hybrid`, rejecting layer `can_depend_on` widening and `debt_baseline` replacement).
+  - [x] Made `readTierFromTree()` fail closed with explicit `PolicyParseError` (skipping only missing Git blobs), and aligned canonical tier discovery predicates across `loader.ts` and `discoverContracts()`.
+  - [x] Added optional `scope.max_modify` upstream ceiling (enforced as `outside_max_modify` error in `detectScope()` and synced in `schemas/intent-contract.schema.json`).
+  - [x] Tightened `schema.ts`: trimmed `scope.modify`/`read_only`/`read_only_symbols`, rejected negation-only `scope.modify`, required both `diagram` and `layers` in `hybrid` mode, added `isSafeRegexPattern()` ReDoS guard on `require_ticket_pattern`, and removed the empty stub `if` block.
+- **Verification:**
+  - [x] Added adversarial policy-bypass regression tests in `test/core/phase6-policy.test.ts` (6/6 passing; covering glob subset bypass, sibling-dir non-collision, pack exclude, wildcard/implicit ignore, default-error downgrade, `allow_exceptions` flip, hybrid promotion, layer widening, `debt_baseline` replacement, `scope.max_modify`, malformed Tier 1 fail-closed, negation-only `scope.modify`, incomplete `hybrid`, and ReDoS ticket regex).
 
 ### 6.2 Waiver Trust, Path-Aware `CODEOWNERS` & Self-Inflicted `read_only` Fixes
 - **Problems Verified:**

@@ -78,8 +78,9 @@ export const contractSchema = z.object({
   name: z.string().trim().min(1),
   intent: z.string().trim().min(1).optional(),
   scope: z.object({
-    modify: z.array(z.string().min(1)).min(1).optional(),
-    read_only: z.array(z.string().min(1)).default([]),
+    modify: z.array(z.string().trim().min(1)).min(1).optional(),
+    max_modify: z.array(z.string().trim().min(1)).min(1).optional(),
+    read_only: z.array(z.string().trim().min(1)).default([]),
     modify_symbols: z.array(z.string().trim().min(1)).default([]),
     read_only_symbols: z.array(z.string().trim().min(1)).optional()
   }).strict(),
@@ -113,6 +114,12 @@ export const contractSchema = z.object({
         path: ["scope", "modify"],
         message: "scope.modify must contain at least one pattern for task contracts"
       });
+    } else if (!contract.scope.modify.some((pattern) => !pattern.startsWith("!"))) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["scope", "modify"],
+        message: "scope.modify must contain at least one positive (non-'!') pattern"
+      });
     }
   }
   if (contract.forbid.includes("architecture_drift")) {
@@ -140,38 +147,53 @@ export const contractSchema = z.object({
         path: ["architecture", "layers"],
         message: "architecture.layers, forbid_edges, or rules is required in layered mode"
       });
-    } else if (mode === "hybrid" && !hasDiagram && !hasLayers) {
+    } else if (mode === "hybrid" && (!hasDiagram || !hasLayers)) {
       context.addIssue({
         code: z.ZodIssueCode.custom,
         path: ["architecture"],
-        message: "architecture.diagram or architecture.layers is required in hybrid mode"
+        message: "architecture.diagram and architecture.layers are both required in hybrid mode (use 'diagram' or 'layered' otherwise)"
       });
     }
   }
-  if (contract.architecture?.diagram && !contract.architecture.node_mappings && !contract.architecture.layers?.length) {
-    // Allow inline node globs inside diagram itself, so only require object type when supplied
-  }
   if (contract.exceptions?.require_ticket_pattern) {
-    try {
-      new RegExp(contract.exceptions.require_ticket_pattern);
-    } catch {
+    const pattern = contract.exceptions.require_ticket_pattern;
+    if (!isSafeRegexPattern(pattern)) {
       context.addIssue({
         code: z.ZodIssueCode.custom,
         path: ["exceptions", "require_ticket_pattern"],
-        message: "require_ticket_pattern must be a valid regular expression"
+        message: "require_ticket_pattern is rejected because it is too long or contains nested quantifiers (ReDoS risk)"
       });
+    } else {
+      try {
+        new RegExp(pattern);
+      } catch {
+        context.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["exceptions", "require_ticket_pattern"],
+          message: "require_ticket_pattern must be a valid regular expression"
+        });
+      }
     }
   }
 });
+
+export function isSafeRegexPattern(pattern: string): boolean {
+  if (pattern.length > 256) return false;
+  // Reject classic catastrophic-backtracking nested quantifiers such as (a+)+, (a*)*, (\w+)+, ([^/]+)*
+  if (/\((?:[^()\\]|\\.)*[+*](?:[^()\\]|\\.)*\)[+*{]/.test(pattern)) return false;
+  return true;
+}
 
 export type Contract = z.infer<typeof contractSchema> & {
   intent: string;
   scope: {
     modify: string[];
+    max_modify?: string[];
     read_only: string[];
     modify_symbols: string[];
     read_only_symbols?: string[];
   };
+  _guards?: import("../detectors/types").PolicyGuards;
 };
 
 export type RawPolicyDocument = z.infer<typeof contractSchema>;
@@ -184,6 +206,7 @@ export function normalizeTaskContract(raw: RawPolicyDocument): Contract {
     intent: raw.intent ?? `Policy tier (${raw.tier ?? "policy"}): ${raw.name}`,
     scope: {
       modify: raw.scope.modify ?? ["**/*"],
+      ...(raw.scope.max_modify ? { max_modify: [...raw.scope.max_modify] } : {}),
       read_only: raw.scope.read_only ?? [],
       modify_symbols: raw.scope.modify_symbols ?? [],
       ...(raw.scope.read_only_symbols ? { read_only_symbols: raw.scope.read_only_symbols } : {})
