@@ -2,6 +2,8 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { BaselineSnapshot } from "../git/snapshot";
 
+export const SESSION_SCHEMA_VERSION = 1;
+
 export interface ContractAmendment {
   timestamp: string;
   path: string;
@@ -11,6 +13,7 @@ export interface ContractAmendment {
 }
 
 export interface ContractSession extends BaselineSnapshot {
+  schemaVersion?: number;
   activeContract: string;
   originalBaselineTreeHash?: string;
   originalBaselineRef?: string;
@@ -29,6 +32,11 @@ export async function readSession(root: string): Promise<ContractSession | undef
       throw new Error(`Session state corrupt (.intent/.state.json): ${parseError instanceof Error ? parseError.message : String(parseError)}. Run stop and start to reset.`);
     }
     if (!isContractSession(parsed)) return undefined;
+    if (parsed.schemaVersion !== undefined && parsed.schemaVersion !== SESSION_SCHEMA_VERSION) {
+      console.warn(
+        `[Intent Contract] Session schemaVersion mismatch in .intent/.state.json (found ${parsed.schemaVersion}, expected ${SESSION_SCHEMA_VERSION}). Run stop and start if fields behave unexpectedly.`
+      );
+    }
     return parsed;
   } catch (error) {
     if (isMissing(error)) return undefined;
@@ -40,9 +48,31 @@ export async function writeSession(root: string, session: ContractSession): Prom
   const directory = path.join(root, ".intent");
   await fs.mkdir(directory, { recursive: true });
   const finalPath = sessionPath(root);
-  const tmpPath = `${finalPath}.${process.pid}.${Date.now()}.tmp`;
-  await fs.writeFile(tmpPath, `${JSON.stringify(session, null, 2)}\n`, "utf8");
-  await fs.rename(tmpPath, finalPath);
+  const tmpPath = `${finalPath}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2, 8)}.tmp`;
+  const payload: ContractSession = { ...session, schemaVersion: SESSION_SCHEMA_VERSION };
+  await fs.writeFile(tmpPath, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
+  try {
+    await renameWithRetry(tmpPath, finalPath);
+  } catch (error) {
+    await fs.unlink(tmpPath).catch(() => {});
+    throw error;
+  }
+}
+
+async function renameWithRetry(from: string, to: string, maxAttempts = 5): Promise<void> {
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      await fs.rename(from, to);
+      return;
+    } catch (error: unknown) {
+      const code = typeof error === "object" && error !== null && "code" in error ? (error as { code?: string }).code : undefined;
+      if (attempt < maxAttempts && (code === "EPERM" || code === "EBUSY" || code === "EACCES")) {
+        await new Promise((r) => setTimeout(r, 40 * attempt));
+        continue;
+      }
+      throw error;
+    }
+  }
 }
 
 export async function removeSession(root: string): Promise<void> {

@@ -59,6 +59,7 @@ export class ExtensionController implements vscode.Disposable {
   private nextCheckMode: SnapshotMode = "strict";
   private checkTimer: ReturnType<typeof setTimeout> | undefined;
   private architecturePreviewText = "";
+  private hasWarnedIgnoredOverrides = false;
 
   constructor(readonly context: vscode.ExtensionContext) {
     this.output = vscode.window.createOutputChannel("Intent Contract");
@@ -162,12 +163,17 @@ export class ExtensionController implements vscode.Disposable {
   scheduleCheck(): void {
     const config = vscode.workspace.getConfiguration("intentContract");
     if (config.get<boolean>("autoCheck", true) === false) return;
-    const debounceMs = config.get<number>("debounce", 300);
+    const rawDebounce = config.get<number>("debounce", 300);
+    const debounceMs = Math.max(0, Number.isFinite(rawDebounce) ? rawDebounce : 300);
     if (this.checkTimer) clearTimeout(this.checkTimer);
     this.checkTimer = setTimeout(() => {
       this.checkTimer = undefined;
       void this.runCheck("fast");
     }, debounceMs);
+  }
+
+  public resetIgnoredOverridesWarning(): void {
+    this.hasWarnedIgnoredOverrides = false;
   }
 
   dispose(): void {
@@ -424,13 +430,18 @@ export class ExtensionController implements vscode.Disposable {
     const config = vscode.workspace.getConfiguration("intentContract");
     const localIgnored = config.get<string[]>("ignoredPaths", []);
     const localSeverityOverrides = config.get<Record<string, "error" | "warning">>("severityOverrides", {});
-    if ((localIgnored && localIgnored.length > 0) || (localSeverityOverrides && Object.keys(localSeverityOverrides).length > 0)) {
-      this.output.appendLine(
-        "[Policy Parity Notice] Workspace settings intentContract.ignoredPaths / intentContract.severityOverrides " +
-        "do not override baseline contract enforcement (to keep VS Code, CLI, MCP, and Git hooks aligned). " +
-        "Configure 'ignore' or 'severity_overrides' inside the contract YAML instead."
-      );
+    const hasOverrides = (localIgnored && localIgnored.length > 0) || (localSeverityOverrides && Object.keys(localSeverityOverrides).length > 0);
+    if (!hasOverrides) {
+      this.hasWarnedIgnoredOverrides = false;
+      return;
     }
+    if (this.hasWarnedIgnoredOverrides) return;
+    this.hasWarnedIgnoredOverrides = true;
+    this.output.appendLine(
+      "[Policy Parity Notice] Workspace settings intentContract.ignoredPaths / intentContract.severityOverrides " +
+      "do not override baseline contract enforcement (to keep VS Code, CLI, MCP, and Git hooks aligned). " +
+      "Configure 'ignore' or 'severity_overrides' inside the contract YAML instead."
+    );
   }
 
   private applyActiveUi(repoRoot: string, activeSession: ContractSession, activeContract: Contract, active: Finding[]): void {

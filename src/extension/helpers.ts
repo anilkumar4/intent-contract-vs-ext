@@ -42,13 +42,39 @@ export async function workspaceRepositoryRoot(showError = true): Promise<string 
   return undefined;
 }
 
+const IGNORED_PATH_SEGMENTS = new Set([
+  ".git",
+  "node_modules",
+  "dist",
+  "out",
+  "build",
+  "coverage",
+  ".vscode-test",
+  ".venv",
+  "target",
+  ".next",
+  "vendor",
+  "__pycache__",
+  "bin",
+  "obj"
+]);
+
 export function isIgnoredPath(root: string | undefined, uri: vscode.Uri): boolean {
   if (!root || uri.scheme !== "file") return true;
   const relative = path.relative(root, uri.fsPath).replace(/\\/g, "/");
   if (!relative || relative === ".." || relative.startsWith("../") || path.isAbsolute(relative)) return true;
-  if (relative === ".intent/.violations.md" || relative === ".intent/.state.json" || relative.startsWith(".git/")) return true;
+  if (
+    relative === ".intent/.violations.md" ||
+    relative === ".intent/.state.json" ||
+    relative === ".intent/.architecture-drift.mmd" ||
+    relative === ".intent/history.jsonl" ||
+    relative.startsWith(".intent/reports/") ||
+    relative.startsWith(".git/")
+  ) {
+    return true;
+  }
   const segments = relative.split("/");
-  return segments.some((part) => part === ".git" || part === "node_modules" || part === "dist" || part === "out" || part === "build");
+  return segments.some((part) => IGNORED_PATH_SEGMENTS.has(part));
 }
 
 export function unwrapFinding(value: unknown): Finding | undefined {

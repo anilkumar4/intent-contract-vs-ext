@@ -63,12 +63,29 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   );
   registerExtensionCommands(context, controller);
 
-  const scopedWatcher = createScopedWorkspaceWatcher({
+  let scopedWatcher = createScopedWorkspaceWatcher({
     isIgnored: (uri) => controller.isIgnored(uri),
     onEvent: () => controller.scheduleCheck()
   });
   context.subscriptions.push(
-    scopedWatcher,
+    { dispose: () => scopedWatcher.dispose() },
+    vscode.workspace.onDidChangeConfiguration((event) => {
+      if (event.affectsConfiguration("intentContract.treeSitterWasmDir")) {
+        const nextDir = vscode.workspace.getConfiguration("intentContract").get<string>("treeSitterWasmDir", "");
+        if (nextDir) process.env.INTENT_CONTRACT_TREE_SITTER_WASM_DIR = nextDir;
+        else delete process.env.INTENT_CONTRACT_TREE_SITTER_WASM_DIR;
+      }
+      if (event.affectsConfiguration("files.watcherExclude")) {
+        scopedWatcher.dispose();
+        scopedWatcher = createScopedWorkspaceWatcher({
+          isIgnored: (uri) => controller.isIgnored(uri),
+          onEvent: () => controller.scheduleCheck()
+        });
+      }
+      if (event.affectsConfiguration("intentContract.ignoredPaths") || event.affectsConfiguration("intentContract.severityOverrides")) {
+        controller.resetIgnoredOverridesWarning();
+      }
+    }),
     vscode.workspace.onDidSaveTextDocument((document) => {
       if (!controller.isIgnored(document.uri)) controller.scheduleCheck();
     }),

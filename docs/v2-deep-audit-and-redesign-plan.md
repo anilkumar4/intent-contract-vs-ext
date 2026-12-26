@@ -186,6 +186,8 @@ flowchart TD
 
 ## 4. Phase 7 (`v1.2.0`) — Core Engine, Worktree-Safe Git & Scaling Redesign
 
+> **Status: Complete** — PR 1 (`8307ff9`), PR 2 (`21f0fb8`), and PR 3 (this commit). All Phase 7 core engine, worktree lock, snapshot/`DIRC` v4, zero-checkout `VirtualTreeFs`, Git IPC/diff, revert/checkpoint, state, monorepo, Zod v4, and extension config items are implemented and verified.
+
 **Objective:** Make the core engine rock-solid across Git worktrees, submodules, Linux case-sensitive filesystems, Windows 32 KB argv limits, `DIRC` v4 / SHA-256 repos, and concurrent multi-root workloads.
 
 - **Tasks:**
@@ -207,16 +209,16 @@ flowchart TD
   - [x] **Git IPC & diff hardening (`src/git/cli.ts`, `src/git/diff.ts`):**
     - Added configurable timeout (`INTENT_CONTRACT_GIT_TIMEOUT_MS`, default `60_000 ms`) + `AbortSignal`, `LC_ALL=C`, `-c core.quotepath=false`, and `O(1)`-append `ByteQueue` chunk streaming in `readBlobsBatch()` (replacing `O(N^2)` `Buffer.concat` loop).
     - Matched `diff` patch sections by header path (`extractSectionPaths()`) instead of positional `entryIndex`, decoded UTF-16LE/UTF-16BE BOM blobs cleanly (`decodeTextBlob()`), passed configurable `-c diff.renameLimit=<N>` (`default 2000`), skipped submodule (`160000`) blob fetches, and made `maxBlobBytes` configurable (`INTENT_CONTRACT_MAX_BLOB_BYTES`, default `2 MB`).
-  - [ ] **Revert & checkpoint integrity (`src/git/revert.ts`, `src/git/checkpoints.ts`, `src/runtime/contracts.ts:495`):**
-    - Fix pure-deletion off-by-one (`currentCount === 0`) in `revertHunkToBaseline()`; refuse silent full-file revert when `change.status !== "M"` without explicit opt-in; preserve original EOL and `100755` executable mode bits; fix Windows/directory symlink restoration.
-    - Wrap `revertIntentSymbol()` in `withRepoLock()` + `resolveRepoFile()` + `ensureSafeParentDirectories()`.
-    - Upgrade `checkpoints.ts` to commit-backed refs with timestamp/author/contract metadata, collision-free slugs, retention cap, lock + preview, and protection against overwriting `.intent/*.yaml` & `.intent/waivers/*.yaml`.
-  - [ ] **State & monorepo wiring (`src/state/history.ts`, `src/state/session.ts`, `src/detectors/monorepo.ts`):**
-    - Add locked append, log rotation, and tail-only reading to `history.ts`.
-    - Add Windows rename retries, temp cleanup, `schemaVersion`, and diagnostic warning on mismatch in `session.ts`.
-    - Wire dead `src/detectors/monorepo.ts` (`detectMonorepoWorkspaces`) into nested per-package policy inheritance (`packages/<pkg>/.intent/policy.yaml`).
-    - Migrate `src/contract/schema.ts` from legacy `zod/v3` import to native Zod v4.
-    - Ignore `.intent/.architecture-drift.mmd` and `.intent/reports/` in `helpers.ts:isIgnoredPath()`, clamp `debounceMs >= 0`, deduplicate `warnOnIgnoredWorkspaceOverrides()`, and react to `onDidChangeConfiguration` (`treeSitterWasmDir`, `watcherExclude`).
+  - [x] **Revert & checkpoint integrity (`src/git/revert.ts`, `src/git/checkpoints.ts`, `src/runtime/contracts.ts`):**
+    - Fixed pure-deletion off-by-one (`currentCount === 0`) in `revertHunkToBaseline()`; refused silent full-file revert when `change.status !== "M"` or hunks are empty without `{ allowFullFileRevert: true }`; preserved `100755` executable mode bits and directory/Windows junction symlink types.
+    - Wrapped `revertIntentSymbol()` in `withRepoLock()` + `resolveRepoFile()` + `ensureSafeParentDirectories()`.
+    - Upgraded `checkpoints.ts` to commit-backed refs (`git commit-tree`) with timestamp/author/contract metadata, collision-free slugs, `maxRetention` pruning (default `50`), checkpoint lock + `previewRollbackToCheckpoint()`, and default protection against overwriting `.intent/*.yaml` & `.intent/waivers/*.yaml`.
+  - [x] **State & monorepo wiring (`src/state/history.ts`, `src/state/session.ts`, `src/detectors/monorepo.ts`, `src/contract/loader.ts`, `src/contract/schema.ts`, `src/extension/*`):**
+    - Added locked append (`.intent/.history.lock`), `5 MB` rotation (`history.jsonl.1`), and `64 KB` reverse-chunk tail-only reading to `history.ts`.
+    - Added Windows rename retries, temp cleanup, `schemaVersion: 1`, and mismatch warning in `session.ts`.
+    - Wired `src/detectors/monorepo.ts` (`findPackagePolicyCandidates()`) into nested per-package monotonic policy inheritance (`<pkg>/.intent/policy.{yaml,yml}`) in `loader.ts`.
+    - Migrated `src/contract/schema.ts` from legacy `zod/v3` import to native Zod v4 (`zod`, `code: "custom"`).
+    - Ignored `.intent/.architecture-drift.mmd`, `.intent/reports/`, `.intent/history.jsonl`, and build/cache dirs in `helpers.ts:isIgnoredPath()`, clamped `debounceMs >= 0`, deduplicated `warnOnIgnoredWorkspaceOverrides()`, and reacted to `onDidChangeConfiguration` (`treeSitterWasmDir`, `files.watcherExclude`, `ignoredPaths`/`severityOverrides`).
 
 ---
 

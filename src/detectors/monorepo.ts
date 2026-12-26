@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import picomatch from "picomatch";
 
 export type WorkspaceTool = "pnpm" | "npm" | "nx" | "turbo" | "go" | "cargo";
 
@@ -64,6 +65,32 @@ export async function detectMonorepoWorkspaces(root: string): Promise<DetectedWo
   }
 
   return results;
+}
+
+/**
+ * Resolves candidate nested `<package>/.intent/policy.{yaml,yml}` paths for a task contract
+ * living inside a detected monorepo workspace package.
+ */
+export async function findPackagePolicyCandidates(root: string, contractRelativePath: string): Promise<string[]> {
+  const normalized = contractRelativePath.replace(/\\/g, "/");
+  const marker = "/.intent/";
+  const idx = normalized.indexOf(marker);
+  if (idx <= 0) return [];
+  const packageDir = normalized.slice(0, idx);
+  const workspaces = await detectMonorepoWorkspaces(root);
+  if (workspaces.length === 0) return [];
+  const matchesWorkspace = workspaces.some((ws) =>
+    ws.packageGlobs.some((glob) => {
+      const cleaned = glob.replace(/\\/g, "/").replace(/\/+$/, "");
+      return picomatch.isMatch(packageDir, cleaned, { dot: true })
+        || picomatch.isMatch(`${packageDir}/`, cleaned, { dot: true });
+    })
+  );
+  if (!matchesWorkspace) return [];
+  return [
+    `${packageDir}/.intent/policy.yaml`,
+    `${packageDir}/.intent/policy.yml`
+  ];
 }
 
 async function readIfExists(filePath: string): Promise<string | undefined> {

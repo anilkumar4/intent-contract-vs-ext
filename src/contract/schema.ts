@@ -1,4 +1,4 @@
-import { z } from "zod/v3";
+import { z } from "zod";
 
 export const FORBID_RULES = [
   "new_dependencies",
@@ -105,20 +105,20 @@ export const contractSchema = z.object({
   if (!isPolicyOrQa) {
     if (!contract.intent || contract.intent.trim().length === 0) {
       context.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: "custom",
         path: ["intent"],
         message: "intent is required for task contracts"
       });
     }
     if (!contract.scope.modify || contract.scope.modify.length === 0) {
       context.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: "custom",
         path: ["scope", "modify"],
         message: "scope.modify must contain at least one pattern for task contracts"
       });
     } else if (!contract.scope.modify.some((pattern) => !pattern.startsWith("!"))) {
       context.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: "custom",
         path: ["scope", "modify"],
         message: "scope.modify must contain at least one positive (non-'!') pattern"
       });
@@ -133,25 +133,25 @@ export const contractSchema = z.object({
     const hasRules = Boolean(arch?.rules?.no_cycles || arch?.rules?.public_api_only?.enabled || arch?.rules?.max_fan_out);
     if (!arch) {
       context.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: "custom",
         path: ["architecture"],
         message: "architecture is required when forbid includes architecture_drift"
       });
     } else if (mode === "diagram" && !hasDiagram) {
       context.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: "custom",
         path: ["architecture", "diagram"],
         message: "architecture.diagram is required when architecture mode is diagram"
       });
     } else if (mode === "layered" && !hasLayers && !hasForbidEdges && !hasRules) {
       context.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: "custom",
         path: ["architecture", "layers"],
         message: "architecture.layers, forbid_edges, or rules is required in layered mode"
       });
     } else if (mode === "hybrid" && (!hasDiagram || !hasLayers)) {
       context.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: "custom",
         path: ["architecture"],
         message: "architecture.diagram and architecture.layers are both required in hybrid mode (use 'diagram' or 'layered' otherwise)"
       });
@@ -161,7 +161,7 @@ export const contractSchema = z.object({
     const pattern = contract.exceptions.require_ticket_pattern;
     if (!isSafeRegexPattern(pattern)) {
       context.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: "custom",
         path: ["exceptions", "require_ticket_pattern"],
         message: "require_ticket_pattern is rejected because it is too long or contains nested quantifiers (ReDoS risk)"
       });
@@ -170,7 +170,7 @@ export const contractSchema = z.object({
         new RegExp(pattern);
       } catch {
         context.addIssue({
-          code: z.ZodIssueCode.custom,
+          code: "custom",
           path: ["exceptions", "require_ticket_pattern"],
           message: "require_ticket_pattern must be a valid regular expression"
         });

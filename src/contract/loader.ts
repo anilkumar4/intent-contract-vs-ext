@@ -14,6 +14,7 @@ import {
   type MergedPolicyResult,
   type PolicyStack
 } from "./merger";
+import { findPackagePolicyCandidates } from "../detectors/monorepo";
 import { gitBuffer } from "../git/cli";
 
 export class PolicyParseError extends Error {
@@ -59,7 +60,12 @@ export async function loadEffectiveContractFromTree(
   contractYaml: string
 ): Promise<MergedPolicyResult> {
   const taskDoc = parsePolicyDocument(contractYaml, contractFile);
-  const tier1 = await readTierFromTree(root, policyTree, TIER1_POLICY_PATHS, contractFile);
+  const rootTier1 = await readTierFromTree(root, policyTree, TIER1_POLICY_PATHS, contractFile);
+  const packageCandidates = await findPackagePolicyCandidates(root, contractFile);
+  const pkgTier1 = packageCandidates.length > 0
+    ? await readTierFromTree(root, policyTree, packageCandidates, contractFile)
+    : undefined;
+  const tier1 = resolveEffectiveTier1(rootTier1, pkgTier1);
   const tier2 = await readTierFromTree(root, policyTree, TIER2_QA_PATHS, contractFile);
   const stack: PolicyStack = {
     ...(tier1 ? { tier1 } : {}),
@@ -74,6 +80,24 @@ export async function loadEffectiveContractFromTree(
     };
   }
   return mergePolicyStack(stack);
+}
+
+function resolveEffectiveTier1(
+  rootTier1: { path: string; document: RawPolicyDocument } | undefined,
+  pkgTier1: { path: string; document: RawPolicyDocument } | undefined
+): { path: string; document: RawPolicyDocument } | undefined {
+  if (!rootTier1) return pkgTier1;
+  if (!pkgTier1) return rootTier1;
+  // Monotonically tighten root org policy with the nested package policy.
+  const merged = mergePolicyStack({
+    tier1: rootTier1,
+    tier3: pkgTier1
+  });
+  const { _guards: _ignored, ...cleanContract } = merged.contract;
+  return {
+    path: pkgTier1.path,
+    document: { ...cleanContract, tier: "policy" }
+  };
 }
 
 function isCanonicalTierPath(relativePath: string): boolean {
@@ -114,7 +138,12 @@ async function readTierFromTree(
 export async function loadEffectiveContractFromDisk(root: string, contractFilePath: string): Promise<MergedPolicyResult> {
   const relative = path.relative(root, contractFilePath).replace(/\\/g, "/");
   const taskDoc = parsePolicyDocument(await fs.readFile(contractFilePath, "utf8"), relative);
-  const tier1 = await readTierFromDisk(root, TIER1_POLICY_PATHS, relative);
+  const rootTier1 = await readTierFromDisk(root, TIER1_POLICY_PATHS, relative);
+  const packageCandidates = await findPackagePolicyCandidates(root, relative);
+  const pkgTier1 = packageCandidates.length > 0
+    ? await readTierFromDisk(root, packageCandidates, relative)
+    : undefined;
+  const tier1 = resolveEffectiveTier1(rootTier1, pkgTier1);
   const tier2 = await readTierFromDisk(root, TIER2_QA_PATHS, relative);
   if (!tier1 && !tier2) {
     return {

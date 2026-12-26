@@ -25,7 +25,7 @@ import {
   type SnapshotMode
 } from "../git/snapshot";
 import { loadVirtualTreeFs } from "../git/virtualTree";
-import { revertFileToBaseline, revertHunkToBaseline } from "../git/revert";
+import { ensureSafeParentDirectories, revertFileToBaseline, revertHunkToBaseline } from "../git/revert";
 import { restoreSymbolFromBaseline } from "../ast/tsSymbols";
 import { matchesPatterns } from "../detectors/scope";
 import { highRiskRule } from "../detectors/highRisk";
@@ -41,7 +41,7 @@ import {
 } from "../state/waivers";
 import { formatFindingsForAgent } from "../state/formatViolations";
 import { writeViolationSummary } from "../state/violations";
-import { toRepoPath } from "../util/paths";
+import { resolveRepoFile, toRepoPath } from "../util/paths";
 
 export interface ContractSummary {
   path: string;
@@ -568,23 +568,26 @@ export async function revertIntentSymbol(
   file: string,
   selector: string | number
 ): Promise<{ restored: boolean; symbolName?: string; action?: string }> {
-  const existing = await readSession(root);
-  if (!existing) throw new Error("No active Intent Contract session was found.");
-  const session = await ensurePolicyBaselineRef(root, existing);
-  const repoPath = normalizeContractPath(file, root);
-  const policyTree = policyTreeHash(session);
-  const baselineSource = (await gitBuffer(root, ["cat-file", "blob", `${policyTree}:${repoPath}`])).toString("utf8");
-  const absPath = path.join(root, ...repoPath.split("/"));
-  const currentSource = await fs.readFile(absPath, "utf8");
-  const result = await restoreSymbolFromBaseline(baselineSource, currentSource, repoPath, selector);
-  if (result.restored) {
-    await fs.writeFile(absPath, result.content, "utf8");
-  }
-  return {
-    restored: result.restored,
-    symbolName: result.symbolName,
-    action: result.action
-  };
+  return withRepoLock(root, async () => {
+    const existing = await readSession(root);
+    if (!existing) throw new Error("No active Intent Contract session was found.");
+    const session = await ensurePolicyBaselineRef(root, existing);
+    const repoPath = normalizeContractPath(file, root);
+    const policyTree = policyTreeHash(session);
+    const baselineSource = (await gitBuffer(root, ["cat-file", "blob", `${policyTree}:${repoPath}`])).toString("utf8");
+    const absPath = resolveRepoFile(root, repoPath);
+    await ensureSafeParentDirectories(root, path.dirname(absPath));
+    const currentSource = await fs.readFile(absPath, "utf8");
+    const result = await restoreSymbolFromBaseline(baselineSource, currentSource, repoPath, selector);
+    if (result.restored) {
+      await fs.writeFile(absPath, result.content, "utf8");
+    }
+    return {
+      restored: result.restored,
+      symbolName: result.symbolName,
+      action: result.action
+    };
+  });
 }
 
 export interface PathPolicyCheck {
