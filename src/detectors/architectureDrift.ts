@@ -16,6 +16,7 @@ import {
   type NodeMetrics
 } from "../architecture/graphAnalysis";
 import { gitBuffer, gitText } from "../git/cli";
+import type { VirtualTreeFs } from "../git/virtualTree";
 import { toRepoPath } from "../util/paths";
 import { makeFinding } from "./finding";
 import type { Contract, Finding, ParsedDiff } from "./types";
@@ -79,7 +80,8 @@ export async function analyzeArchitectureDrift(
   diff: ParsedDiff,
   contract: Contract,
   contractFile = ".intent/contract.yaml",
-  resolutionRoot = root
+  resolutionRoot = root,
+  virtualFs?: VirtualTreeFs
 ): Promise<ArchitectureAnalysis> {
   const architecture = contract.architecture;
   if (!architecture || !contract.forbid.includes("architecture_drift")) {
@@ -93,7 +95,7 @@ export async function analyzeArchitectureDrift(
     if (change.afterContent === undefined || !SOURCE_EXTENSIONS.has(extension)) continue;
     files.push({ file: sourcePath, content: change.afterContent });
   }
-  return evaluateArchitectureFiles(root, policyTree, files, contract, contractFile, resolutionRoot, false);
+  return evaluateArchitectureFiles(root, policyTree, files, contract, contractFile, resolutionRoot, false, virtualFs);
 }
 
 /**
@@ -139,7 +141,8 @@ export async function evaluateArchitectureFiles(
   contract: Contract,
   contractFile: string,
   resolutionRoot: string,
-  isFullRepoAudit: boolean
+  isFullRepoAudit: boolean,
+  virtualFs?: VirtualTreeFs
 ): Promise<ArchitectureAnalysis> {
   const result = emptyAnalysis();
   const architecture = contract.architecture;
@@ -191,8 +194,8 @@ export async function evaluateArchitectureFiles(
   const warningMessages = new Set(result.findings.map((finding) => finding.message));
 
   const typescript = await import("typescript");
-  const compilerOptions = await loadCompilerOptions(resolutionRoot, typescript);
-  const goModule = await loadGoModule(resolutionRoot);
+  const compilerOptions = await loadCompilerOptions(resolutionRoot, typescript, virtualFs);
+  const goModule = await loadGoModule(resolutionRoot, virtualFs);
 
   const observedEdgeSet = new Set<DirectedArchitectureEdge>();
   const fileEdges: ResolvedImportEdge[] = [];
@@ -213,7 +216,8 @@ export async function evaluateArchitectureFiles(
         imported.fallbackSpecifier,
         compilerOptions,
         goModule,
-        typescript
+        typescript,
+        virtualFs
       );
       if (resolved.issue) {
         if (!warningMessages.has(resolved.issue)) {
@@ -527,14 +531,15 @@ export async function resolveImportForFile(
   fallbackSpecifier: string | undefined,
   compilerOptions: ts.CompilerOptions,
   goModule: string | undefined,
-  typescript: typeof import("typescript")
+  typescript: typeof import("typescript"),
+  virtualFs?: VirtualTreeFs
 ): Promise<{ targetPath?: string; internal: boolean; issue?: string }> {
   const extension = path.extname(sourcePath).toLowerCase();
-  if (JS_EXTENSIONS.has(extension)) return resolveJs(root, sourcePath, specifier, compilerOptions, typescript);
-  if (extension === ".py") return resolvePython(root, sourcePath, specifier, fallbackSpecifier);
-  if (extension === ".go") return resolveGo(root, sourcePath, specifier, goModule);
-  if (RUST_EXTENSIONS.has(extension)) return resolveRust(root, sourcePath, specifier);
-  return resolveJvmOrCsharp(root, sourcePath, specifier);
+  if (JS_EXTENSIONS.has(extension)) return resolveJs(root, sourcePath, specifier, compilerOptions, typescript, virtualFs);
+  if (extension === ".py") return resolvePython(root, sourcePath, specifier, fallbackSpecifier, virtualFs);
+  if (extension === ".go") return resolveGo(root, sourcePath, specifier, goModule, virtualFs);
+  if (RUST_EXTENSIONS.has(extension)) return resolveRust(root, sourcePath, specifier, virtualFs);
+  return resolveJvmOrCsharp(root, sourcePath, specifier, virtualFs);
 }
 
 export async function loadArchResolutionContext(root: string): Promise<{
@@ -670,13 +675,13 @@ function collectRustImports(content: string): ImportRef[] {
   return imports;
 }
 
-async function resolveRust(root: string, sourcePath: string, specifier: string):
+async function resolveRust(root: string, sourcePath: string, specifier: string, virtualFs?: VirtualTreeFs):
 Promise<{ targetPath?: string; internal: boolean; issue?: string }> {
   const sourceDir = path.dirname(path.resolve(root, sourcePath));
   let base: string;
   let segments: string[];
   if (specifier.startsWith("crate::")) {
-    const crateRoot = await findNearestCargoSrc(root, sourceDir);
+    const crateRoot = await findNearestCargoSrc(root, sourceDir, virtualFs);
     base = crateRoot;
     segments = specifier.slice("crate::".length).split("::").filter(Boolean);
   } else if (specifier.startsWith("super::")) {
@@ -691,7 +696,7 @@ Promise<{ targetPath?: string; internal: boolean; issue?: string }> {
   for (let len = segments.length; len >= 1; len -= 1) {
     const partial = path.join(base, ...segments.slice(0, len));
     for (const candidate of [`${partial}.rs`, path.join(partial, "mod.rs")]) {
-      if (await isFile(candidate)) {
+      if (await isFile(candidate, virtualFs)) {
         return { targetPath: toRepoPath(path.relative(root, candidate)), internal: true };
       }
     }
@@ -699,13 +704,13 @@ Promise<{ targetPath?: string; internal: boolean; issue?: string }> {
   return { internal: false };
 }
 
-async function findNearestCargoSrc(repoRoot: string, startDir: string): Promise<string> {
+async function findNearestCargoSrc(repoRoot: string, startDir: string, virtualFs?: VirtualTreeFs): Promise<string> {
   let dir = startDir;
   const resolvedRoot = path.resolve(repoRoot);
   while (dir.startsWith(resolvedRoot)) {
-    if (await isFile(path.join(dir, "Cargo.toml"))) {
+    if (await isFile(path.join(dir, "Cargo.toml"), virtualFs)) {
       const srcDir = path.join(dir, "src");
-      if (await isDirectory(srcDir)) return srcDir;
+      if (await isDirectory(srcDir, virtualFs)) return srcDir;
       return dir;
     }
     const parent = path.dirname(dir);
@@ -715,7 +720,7 @@ async function findNearestCargoSrc(repoRoot: string, startDir: string): Promise<
   return path.join(resolvedRoot, "src");
 }
 
-async function resolvePython(root: string, sourcePath: string, specifier: string, fallbackSpecifier?: string):
+async function resolvePython(root: string, sourcePath: string, specifier: string, fallbackSpecifier?: string, virtualFs?: VirtualTreeFs):
 Promise<{ targetPath?: string; internal: boolean; issue?: string }> {
   const relative = specifier.startsWith(".");
   const candidateBases: string[] = [];
@@ -734,15 +739,15 @@ Promise<{ targetPath?: string; internal: boolean; issue?: string }> {
   }
   for (const base of candidateBases) {
     for (const candidate of [base + ".py", path.join(base, "__init__.py")]) {
-      if (await isFile(candidate)) return { targetPath: toRepoPath(path.relative(root, candidate)), internal: true };
+      if (await isFile(candidate, virtualFs)) return { targetPath: toRepoPath(path.relative(root, candidate)), internal: true };
     }
-    if (await isDirectory(base)) {
-      const file = (await fs.readdir(base).catch(() => [])).filter((name) => name.endsWith(".py")).sort()[0];
+    if (await isDirectory(base, virtualFs)) {
+      const file = ((await listDir(base, virtualFs)) ?? []).filter((name) => name.endsWith(".py")).sort()[0];
       if (file) return { targetPath: toRepoPath(path.relative(root, path.join(base, file))), internal: true };
     }
   }
   if (fallbackSpecifier && fallbackSpecifier !== specifier) {
-    const fallback = await resolvePython(root, sourcePath, fallbackSpecifier);
+    const fallback = await resolvePython(root, sourcePath, fallbackSpecifier, undefined, virtualFs);
     if (fallback.internal || fallback.issue) return fallback;
   }
   if (relative) return { internal: true, issue: "Could not resolve internal Python import " + specifier + " from " + sourcePath + "." };
@@ -789,7 +794,7 @@ function collectCsharpImports(content: string): ImportRef[] {
   return imports;
 }
 
-async function resolveJvmOrCsharp(root: string, sourcePath: string, specifier: string):
+async function resolveJvmOrCsharp(root: string, sourcePath: string, specifier: string, virtualFs?: VirtualTreeFs):
 Promise<{ targetPath?: string; internal: boolean; issue?: string }> {
   const relSpec = specifier.replace(/\.\*$/, "").replace(/\./g, path.sep);
   const parts = sourcePath.replace(/\\/g, "/").split("/");
@@ -799,10 +804,10 @@ Promise<{ targetPath?: string; internal: boolean; issue?: string }> {
   }
   for (const base of candidateBases) {
     for (const ext of [".java", ".kt", ".cs"]) {
-      if (await isFile(base + ext)) return { targetPath: toRepoPath(path.relative(root, base + ext)), internal: true };
+      if (await isFile(base + ext, virtualFs)) return { targetPath: toRepoPath(path.relative(root, base + ext)), internal: true };
     }
-    if (await isDirectory(base)) {
-      const files = await fs.readdir(base).catch(() => []);
+    if (await isDirectory(base, virtualFs)) {
+      const files = (await listDir(base, virtualFs)) ?? [];
       const match = files.find((name) => name.endsWith(".java") || name.endsWith(".kt") || name.endsWith(".cs"));
       if (match) return { targetPath: toRepoPath(path.relative(root, path.join(base, match))), internal: true };
     }
@@ -822,9 +827,16 @@ function isKnownExternalNamespace(specifier: string, extension: string): boolean
   return prefixes.some((prefix) => lower === prefix.replace(/\.$/, "") || lower.startsWith(prefix));
 }
 
-async function resolveJs(root: string, sourcePath: string, specifier: string, options: ts.CompilerOptions, tsApi: typeof import("typescript")):
-Promise<{ targetPath?: string; internal: boolean; issue?: string }> {
-  const resolved = tsApi.resolveModuleName(specifier, path.resolve(root, sourcePath), options, tsApi.sys).resolvedModule;
+async function resolveJs(
+  root: string,
+  sourcePath: string,
+  specifier: string,
+  options: ts.CompilerOptions,
+  tsApi: typeof import("typescript"),
+  virtualFs?: VirtualTreeFs
+): Promise<{ targetPath?: string; internal: boolean; issue?: string }> {
+  const host = virtualFs ? virtualFs.createModuleResolutionHost() : tsApi.sys;
+  const resolved = tsApi.resolveModuleName(specifier, path.resolve(root, sourcePath), options, host).resolvedModule;
   if (resolved) {
     const relative = path.relative(root, path.resolve(resolved.resolvedFileName));
     if (!isRepoPath(relative) || relative.split(path.sep).includes("node_modules")) return { internal: false };
@@ -842,7 +854,7 @@ Promise<{ targetPath?: string; internal: boolean; issue?: string }> {
     : { internal: false };
 }
 
-async function resolveGo(root: string, sourcePath: string, specifier: string, module: string | undefined):
+async function resolveGo(root: string, sourcePath: string, specifier: string, module: string | undefined, virtualFs?: VirtualTreeFs):
 Promise<{ targetPath?: string; internal: boolean; issue?: string }> {
   let relative: string;
   if (module && (specifier === module || specifier.startsWith(module + "/"))) {
@@ -851,7 +863,7 @@ Promise<{ targetPath?: string; internal: boolean; issue?: string }> {
     relative = path.relative(root, path.resolve(root, path.dirname(sourcePath), specifier));
   } else return { internal: false };
   const directory = path.resolve(root, relative);
-  const files = await fs.readdir(directory).catch(() => undefined);
+  const files = await listDir(directory, virtualFs);
   if (!files) return { internal: true, issue: "Could not resolve internal Go import " + specifier + " from " + sourcePath + "." };
   const file = files.filter((name) => name.endsWith(".go") && !name.endsWith("_test.go")).sort()[0];
   if (!file) return { internal: true, issue: "Go import " + specifier + " has no source file in " + toRepoPath(relative) + "." };
@@ -888,16 +900,28 @@ function matchNode(file: string, mappings: Mapping[]): { nodeId?: string; issue?
   return { nodeId: matches[0].nodeId };
 }
 
-async function loadCompilerOptions(root: string, api: typeof import("typescript")): Promise<ts.CompilerOptions> {
-  const file = api.findConfigFile(root, api.sys.fileExists, "tsconfig.json");
+async function loadCompilerOptions(root: string, api: typeof import("typescript"), virtualFs?: VirtualTreeFs): Promise<ts.CompilerOptions> {
+  const fileExists = virtualFs ? (f: string) => virtualFs.fileExists(f) : api.sys.fileExists;
+  const readFile = virtualFs ? (f: string) => virtualFs.readTextSync(f) : api.sys.readFile;
+  const file = api.findConfigFile(root, fileExists, "tsconfig.json");
   if (!file) return { moduleResolution: api.ModuleResolutionKind.NodeNext, module: api.ModuleKind.NodeNext, allowJs: true, resolveJsonModule: true };
-  const read = api.readConfigFile(file, api.sys.readFile);
+  const read = api.readConfigFile(file, readFile);
   if (read.error) return { moduleResolution: api.ModuleResolutionKind.NodeNext, module: api.ModuleKind.NodeNext, allowJs: true, resolveJsonModule: true };
-  return api.parseJsonConfigFileContent(read.config, api.sys, path.dirname(file)).options;
+  const host: ts.ParseConfigHost = virtualFs
+    ? {
+      useCaseSensitiveFileNames: api.sys.useCaseSensitiveFileNames,
+      fileExists: (f) => virtualFs.fileExists(f),
+      readFile: (f) => virtualFs.readTextSync(f),
+      readDirectory: (dir) => virtualFs.readDirectory(dir)
+    }
+    : api.sys;
+  return api.parseJsonConfigFileContent(read.config, host, path.dirname(file)).options;
 }
 
-async function loadGoModule(root: string): Promise<string | undefined> {
-  const goMod = await fs.readFile(path.join(root, "go.mod"), "utf8").catch(() => "");
+async function loadGoModule(root: string, virtualFs?: VirtualTreeFs): Promise<string | undefined> {
+  const goMod = virtualFs
+    ? (virtualFs.readTextSync(path.join(root, "go.mod")) ?? "")
+    : await fs.readFile(path.join(root, "go.mod"), "utf8").catch(() => "");
   return /^\s*module\s+([^\s]+)\s*$/m.exec(goMod)?.[1];
 }
 
@@ -917,11 +941,17 @@ function escapeLabel(value: string): string {
 function isRepoPath(value: string): boolean {
   return value !== ".." && !value.startsWith(".." + path.sep) && !path.isAbsolute(value);
 }
-async function isFile(value: string): Promise<boolean> {
+async function isFile(value: string, virtualFs?: VirtualTreeFs): Promise<boolean> {
+  if (virtualFs) return virtualFs.fileExists(value);
   return fs.stat(value).then((info) => info.isFile(), () => false);
 }
-async function isDirectory(value: string): Promise<boolean> {
+async function isDirectory(value: string, virtualFs?: VirtualTreeFs): Promise<boolean> {
+  if (virtualFs) return virtualFs.directoryExists(value);
   return fs.stat(value).then((info) => info.isDirectory(), () => false);
+}
+async function listDir(value: string, virtualFs?: VirtualTreeFs): Promise<string[] | undefined> {
+  if (virtualFs) return virtualFs.directoryExists(value) ? virtualFs.readDirectory(value) : undefined;
+  return fs.readdir(value).catch(() => undefined);
 }
 function lineAt(source: string, offset: number): number {
   let line = 1;

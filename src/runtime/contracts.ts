@@ -21,10 +21,10 @@ import {
   createIndexCandidateTree,
   createRevisionCandidateTree,
   createWorkingTreeSnapshot,
-  materializeTree,
   releaseBaseline,
   type SnapshotMode
 } from "../git/snapshot";
+import { loadVirtualTreeFs } from "../git/virtualTree";
 import { revertFileToBaseline, revertHunkToBaseline } from "../git/revert";
 import { restoreSymbolFromBaseline } from "../ast/tsSymbols";
 import { matchesPatterns } from "../detectors/scope";
@@ -139,32 +139,31 @@ export async function verifyIntentContract(
   const diffMs = Date.now() - diffStart;
 
   const detectStart = Date.now();
-  const candidateCheckout = options.index || options.revision ? await materializeTree(root, currentTree) : undefined;
-  let allFindings: Finding[];
-  let architectureAnalysis: ArchitectureAnalysis;
-  try {
-    const detailed = await detectFindingsForWorkspaceDetailed(
-      root,
-      policyTree,
-      diff,
-      contract,
-      contractFile,
-      candidateCheckout?.root ?? root
-    );
-    allFindings = detailed.findings;
-    architectureAnalysis = detailed.architectureAnalysis;
-  } finally {
-    await candidateCheckout?.dispose();
-  }
+  const needsVirtualTree = Boolean((options.index || options.revision) && contract.architecture && contract.forbid.includes("architecture_drift"));
+  const virtualFs = needsVirtualTree ? await loadVirtualTreeFs(root, currentTree) : undefined;
+  const detailed = await detectFindingsForWorkspaceDetailed(
+    root,
+    policyTree,
+    diff,
+    contract,
+    contractFile,
+    root,
+    virtualFs
+  );
+  const allFindings = detailed.findings;
+  const architectureAnalysis = detailed.architectureAnalysis;
   const detectMs = Date.now() - detectStart;
 
   const waivers = await readWaiversForContract(root, contract.allow_exceptions);
   const codeowners = contract.exceptions?.require_approver_codeowners ? await readCodeownersEntries(root) : undefined;
   const findings = filterActiveFindings(allFindings, waivers, Date.now(), contract, codeowners);
-  try {
-    await writeViolationSummary(root, allFindings, waivers, contract, codeowners);
-  } catch {
-    // Ignore if directory cannot be written
+  const isSideEffectFree = Boolean(options.base || options.index || options.revision);
+  if (!isSideEffectFree) {
+    try {
+      await writeViolationSummary(root, allFindings, waivers, contract, codeowners);
+    } catch {
+      // Ignore if directory cannot be written
+    }
   }
   const errorCount = findings.filter((finding) => finding.severity === "error").length;
   const warningCount = findings.filter((finding) => finding.severity === "warning").length;
@@ -237,6 +236,8 @@ export async function startIntentContract(
     if (previous && !options.force) {
       throw new Error("An Intent Contract session is already active. Use --force to replace its baseline, or stop it first.");
     }
+    // Validate merged Tier 1/2/3 policy BEFORE capturing baseline or writing .state.json.
+    await loadEffectiveContractFromDisk(root, candidates[0].file);
     await ensureIntentMetadataIgnored(root);
     const relative = toRepoPath(path.relative(root, candidates[0].file));
     const snapshot = await captureBaseline(root, candidates[0].contract.scope.read_only);

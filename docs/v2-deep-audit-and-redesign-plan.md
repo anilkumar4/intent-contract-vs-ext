@@ -200,13 +200,13 @@ flowchart TD
     - Excluded `.venv`, `target/`, `build/`, `out/`, `.next/`, `vendor/`, `__pycache__/`, `bin/`, `obj/`, and `coverage/` across both `snapshot.ts` (including nested `:(exclude,glob)**/<dir>`) and `fileWatcher.ts` (`isExcludedNestedPath()`).
     - Replaced argv spread `...ignoredFiles` with `git add -f --pathspec-from-file=- --pathspec-file-nul` (eliminating Windows `ENAMETOOLONG` 32 KB failures).
     - Replaced substring `.includes("secret") || .includes("token")` in `shouldTrackIgnoredFile()` with segment/basename boundary matching (`src/auth/tokenizer.ts` and `src/parser/tokens.ts` no longer pulled into snapshots).
-  - [ ] **Eliminate full-repo temp checkouts (`src/runtime/contracts.ts:99, 140, 163, 202`):**
-    - Support blob-virtualized checking on `--index` / `--revision` instead of `materializeTree()` checking out 10,000+ files to OS temp on every pre-commit/pre-push hook.
-    - Make `--base`/`--index`/`--revision` strictly side-effect-free (no `.intent/.violations.md` write, no stopping unrelated dead sessions).
-    - Validate merged Tier 1/2/3 contract **before** capturing baseline and writing `.state.json` in `startIntentContract()`.
-  - [ ] **Git IPC & diff hardening (`src/git/cli.ts`, `src/git/diff.ts`):**
-    - Add configurable command timeout + `AbortSignal`, `LC_ALL=C`, `core.quotepath=false`, and chunk-array `O(N)` buffer accumulation in `readBlobsBatch()` (replacing `O(N^2)` `Buffer.concat` loop).
-    - Match `diff` patch sections by header path instead of positional `entryIndex`, detect UTF-16LE BOM cleanly, handle `diff.renameLimit` and submodules (`160000`), and make the `2 MB` blob cap configurable.
+  - [x] **Eliminate full-repo temp checkouts (`src/git/virtualTree.ts`, `src/runtime/contracts.ts`, `src/detectors/architectureDrift.ts`):**
+    - Replaced `materializeTree()` on `--index` / `--revision` checks with zero-checkout `VirtualTreeFs` (`git ls-tree -r -z` + prefetched `tsconfig*.json`/`jsconfig.json`/`go.mod` blobs) routed through `detectFindingsForWorkspaceDetailed()` and `architectureDrift.ts`, while keeping `detectDeniedLicenses()` pointed at repo `node_modules`.
+    - Made `--base`/`--index`/`--revision` strictly side-effect-free (skipping `.intent/.violations.md` writes).
+    - Validated merged Tier 1/2/3 contract via `loadEffectiveContractFromDisk()` **before** capturing baseline and writing `.state.json` in `startIntentContract()`.
+  - [x] **Git IPC & diff hardening (`src/git/cli.ts`, `src/git/diff.ts`):**
+    - Added configurable timeout (`INTENT_CONTRACT_GIT_TIMEOUT_MS`, default `60_000 ms`) + `AbortSignal`, `LC_ALL=C`, `-c core.quotepath=false`, and `O(1)`-append `ByteQueue` chunk streaming in `readBlobsBatch()` (replacing `O(N^2)` `Buffer.concat` loop).
+    - Matched `diff` patch sections by header path (`extractSectionPaths()`) instead of positional `entryIndex`, decoded UTF-16LE/UTF-16BE BOM blobs cleanly (`decodeTextBlob()`), passed configurable `-c diff.renameLimit=<N>` (`default 2000`), skipped submodule (`160000`) blob fetches, and made `maxBlobBytes` configurable (`INTENT_CONTRACT_MAX_BLOB_BYTES`, default `2 MB`).
   - [ ] **Revert & checkpoint integrity (`src/git/revert.ts`, `src/git/checkpoints.ts`, `src/runtime/contracts.ts:495`):**
     - Fix pure-deletion off-by-one (`currentCount === 0`) in `revertHunkToBaseline()`; refuse silent full-file revert when `change.status !== "M"` without explicit opt-in; preserve original EOL and `100755` executable mode bits; fix Windows/directory symlink restoration.
     - Wrap `revertIntentSymbol()` in `withRepoLock()` + `resolveRepoFile()` + `ensureSafeParentDirectories()`.

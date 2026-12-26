@@ -12,6 +12,7 @@ import { detectTestIntegrityV2 } from "./testIntegrityV2";
 import { analyzeTestImpact } from "../qa/testImpact";
 import { analyzeArchitectureDrift, type ArchitectureAnalysis } from "./architectureDrift";
 import { isPureAgentSyncChange } from "../config/agentSync";
+import type { VirtualTreeFs } from "../git/virtualTree";
 
 export interface DetailedWorkspaceDetection {
   findings: Finding[];
@@ -87,13 +88,14 @@ export async function detectFindingsForWorkspaceDetailed(
   diff: ParsedDiff,
   contract: Contract,
   contractFile?: string,
-  resolutionRoot = root
+  resolutionRoot = root,
+  virtualFs?: VirtualTreeFs
 ): Promise<DetailedWorkspaceDetection> {
   const effectiveChanges = diff.changes.filter((change) =>
     !isPureAgentSyncChange(change.newFile ?? change.file, change.status, change.beforeContent, change.afterContent, contract)
   );
   const [architectureAnalysis, apiFindings, licenseFindings, testV2Findings] = await Promise.all([
-    analyzeArchitectureDrift(root, policyTree, diff, contract, contractFile, resolutionRoot),
+    analyzeArchitectureDrift(root, policyTree, diff, contract, contractFile, resolutionRoot, virtualFs),
     detectApiBreakingChanges(effectiveChanges, contract),
     detectDeniedLicenses(resolutionRoot, effectiveChanges, contract),
     contract.forbid.includes("test_weakening") ? detectTestIntegrityV2(effectiveChanges) : Promise.resolve([])
