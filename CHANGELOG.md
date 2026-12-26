@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.2.0] - 2026-12-26
+
+Phase 7 release hardening the core engine, Git worktree/IPC/diff layer, zero-checkout candidate checks, revert/checkpoint safety, state persistence, monorepo policy inheritance, and native Zod v4 (`32/32` test files, `230/230` tests passing).
+
+### Added
+- **Zero-Checkout `VirtualTreeFs` (`21f0fb8`)**: Added `src/git/virtualTree.ts` (`git ls-tree -r -z` + prefetched `tsconfig*.json`, `jsconfig.json`, `go.mod` blobs) and routed `--index`/`--revision` import resolution across JS/TS, Python, Go, Rust, Java, Kotlin, and C# without full-repo temp checkouts.
+- **Worktree & Submodule Helpers (`8307ff9`)**: Added `resolveGitDir()` and `resolveGitCommonDir()` handling `.git` file `gitdir:` redirects with `git rev-parse` fallback.
+- **Commit-Backed Checkpoints (`f29332e`)**: Upgraded `src/git/checkpoints.ts` to commit-backed refs (`git commit-tree`) storing timestamp, author, contract name, and tree hash, with collision-free slugs, `maxRetention` pruning (default `50`), checkpoint locking, `previewRollbackToCheckpoint()`, and default protection for `.intent/*.yaml` & `.intent/waivers/*.yaml`.
+- **Nested Monorepo Policy Inheritance (`f29332e`)**: Wired `src/detectors/monorepo.ts` (`findPackagePolicyCandidates()`) into `src/contract/loader.ts` so task contracts inside detected workspace packages monotonically inherit `<pkg>/.intent/policy.{yaml,yml}` on top of root org policy.
+- **Phase 7 Regression Suites**: Added `test/core/phase7-core-snapshot.test.ts` (7 tests), `test/core/phase7-git-diff.test.ts` (6 tests), and `test/core/phase7-state-revert.test.ts` (5 tests).
+
+### Changed
+- **Engine Concurrency & Lifecycle (`8307ff9`)**: Added per-repo serialization mutex (`runSerialized()`), `AbortSignal` support, generation/epoch guard (`getEpoch()`/`bumpEpoch()`), and optional `reuseIfTreeMatches` short-circuit on `ContractEngine`. Preserved case-sensitive paths on Linux/POSIX in `SessionManager.normalizeKey()` and isolated failing listeners in `emit()`.
+- **Native Zod v4 Migration (`f29332e`)**: Migrated `src/contract/schema.ts` from `zod/v3` to native `zod` v4 (`code: "custom"`); VSIX size moved from `2.39 MB` to `2.63 MB`.
+- **State Persistence Hardening (`f29332e`)**: Added `.intent/.history.lock`, `5 MB` rotation (`history.jsonl.1`), and `64 KB` reverse-chunk tail reading in `src/state/history.ts`; added Windows rename retries, temp cleanup, `schemaVersion: 1`, and mismatch warnings in `src/state/session.ts`.
+- **Config & Watcher Polish (`8307ff9`, `f29332e`)**: Extended ignored build/cache directories (`.venv`, `target`, `.next`, `vendor`, `__pycache__`, `bin`, `obj`, `coverage`) across `snapshot.ts`, `fileWatcher.ts` (`isExcludedNestedPath()`), and `helpers.ts:isIgnoredPath()` (also ignoring `.intent/.architecture-drift.mmd`, `.intent/reports/`, `.intent/history.jsonl`). Clamped `debounceMs >= 0`, deduplicated `warnOnIgnoredWorkspaceOverrides()`, and reacted live to `onDidChangeConfiguration` (`treeSitterWasmDir`, `files.watcherExclude`, `ignoredPaths`/`severityOverrides`).
+
+### Fixed
+- **Token-Safe Repo Locking (`8307ff9`)**: Upgraded `withRepoLock()` to lock inside `resolveGitDir(root)` with random 24-hex tokens, token-verified release, and `.reclaim`-guarded stale-lock cleanup (eliminating linked-worktree `ENOTDIR` failures and TOCTOU unlink races).
+- **Snapshot `DIRC` v4 / SHA-256 Fallback & Windows Argv Safety (`8307ff9`)**: Automatically fell back from `fast` to `strict` (`clearIndexStatCache()`) when `parseGitIndex()` returns `undefined` or throws; keyed `indexPathCache` by realpath + `.git` entry signature; replaced `...ignoredFiles` argv spread with `git add -f --pathspec-from-file=- --pathspec-file-nul`; replaced substring `secret`/`token` matching in `shouldTrackIgnoredFile()` with segment/basename boundaries.
+- **Side-Effect-Free Candidate Checks & Pre-Baseline Validation (`21f0fb8`)**: Skipped `.intent/.violations.md` writes on `--base`/`--index`/`--revision`; kept `detectDeniedLicenses()` pointed at repo `node_modules`; validated merged Tier 1/2/3 contracts via `loadEffectiveContractFromDisk()` before capturing baselines or writing `.state.json`.
+- **Git IPC & Diff Hardening (`21f0fb8`)**: Added configurable timeout (`INTENT_CONTRACT_GIT_TIMEOUT_MS`), `AbortSignal`, `LC_ALL=C`, `-c core.quotepath=false`, and `O(1)`-append `ByteQueue` streaming in `readBlobsBatch()`; switched `parseUnifiedDiff()` to header-path matching, decoded UTF-16LE/UTF-16BE BOM blobs, passed configurable `-c diff.renameLimit=<N>`, skipped submodule (`160000`) blob fetches, and made `maxBlobBytes` configurable.
+- **Surgical Revert & Symbol Lock Safety (`f29332e`)**: Fixed pure-deletion off-by-one (`currentCount === 0`) in `revertHunkToBaseline()`, rejected silent full-file reverts on non-`M` / empty-hunk changes without `{ allowFullFileRevert: true }`, preserved `100755` executable mode bits and directory / Windows junction symlink targets, and wrapped `revertIntentSymbol()` in `withRepoLock()` + `resolveRepoFile()` + `ensureSafeParentDirectories()`.
+
+---
+
 ## [1.1.0] - 2026-12-26
 
 Phase 6 release closing all verified P0 security, trust, policy-kernel, UI/QA, hook, and manifest gaps from the `v1.0.2` deep audit (`29/29` test files, `212/212` tests passing).

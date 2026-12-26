@@ -186,7 +186,7 @@ flowchart TD
 
 ## 4. Phase 7 (`v1.2.0`) — Core Engine, Worktree-Safe Git & Scaling Redesign
 
-> **Status: Complete** — PR 1 (`8307ff9`), PR 2 (`21f0fb8`), and PR 3 (this commit). All Phase 7 core engine, worktree lock, snapshot/`DIRC` v4, zero-checkout `VirtualTreeFs`, Git IPC/diff, revert/checkpoint, state, monorepo, Zod v4, and extension config items are implemented and verified.
+> **Status: Complete (`v1.2.0` released 2026-12-26)** — PR 1 (`8307ff9`), PR 2 (`21f0fb8`), PR 3 (`f29332e`), and `v1.2.0` release (`32/32` test files, `230/230` tests passing, `2.63 MB` VSIX). All Phase 7 core engine, worktree lock, snapshot/`DIRC` v4, zero-checkout `VirtualTreeFs`, Git IPC/diff, revert/checkpoint, state, monorepo, Zod v4, and extension config items are implemented and verified.
 
 **Objective:** Make the core engine rock-solid across Git worktrees, submodules, Linux case-sensitive filesystems, Windows 32 KB argv limits, `DIRC` v4 / SHA-256 repos, and concurrent multi-root workloads.
 
