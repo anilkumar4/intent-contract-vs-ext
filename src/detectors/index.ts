@@ -94,8 +94,9 @@ export async function detectFindingsForWorkspaceDetailed(
   const effectiveChanges = diff.changes.filter((change) =>
     !isPureAgentSyncChange(change.newFile ?? change.file, change.status, change.beforeContent, change.afterContent, contract)
   );
+  const effectiveDiff: ParsedDiff = { changes: effectiveChanges };
   const [architectureAnalysis, apiFindings, licenseFindings, testV2Findings] = await Promise.all([
-    analyzeArchitectureDrift(root, policyTree, diff, contract, contractFile, resolutionRoot, virtualFs),
+    analyzeArchitectureDrift(root, policyTree, effectiveDiff, contract, contractFile, resolutionRoot, virtualFs),
     detectApiBreakingChanges(effectiveChanges, contract),
     detectDeniedLicenses(resolutionRoot, effectiveChanges, contract),
     contract.forbid.includes("test_weakening") ? detectTestIntegrityV2(effectiveChanges) : Promise.resolve([])
@@ -107,7 +108,9 @@ export async function detectFindingsForWorkspaceDetailed(
     ...applyContractPolicyAdjustments(testV2Findings, contract),
     ...applyContractPolicyAdjustments(architectureAnalysis.findings, contract)
   ];
-  const deduped = [...new Map(findings.map((finding) => [finding.id, finding])).values()]
+  const deduped = [...new Map(
+    findings.map((finding) => [`${finding.id}\0${finding.detector}\0${finding.rule ?? ""}\0${finding.line ?? 0}`, finding])
+  ).values()]
     .sort((a, b) => a.file.localeCompare(b.file) || a.detector.localeCompare(b.detector) || a.id.localeCompare(b.id));
   return { findings: deduped, architectureAnalysis };
 }

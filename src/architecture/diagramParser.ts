@@ -105,7 +105,7 @@ export function parseMermaid(source: string): ArchitectureGraph {
   parseC4(source, graph);
   if (!hasFlowchart) return graph;
 
-  const edgePattern = /<-->|<-.->|<==>|<--|<-\.-|<-.|<==|-->|-\.->|-.-x|==>|---|-\.--|--|==/g;
+  const edgePattern = /<-->|<-\.->|<==>|<--|<-\.-|<-\.|<==|-->|-\.->|-.-x|==>|---|-\.--|--|==/g;
   const subgraphStack: ArchitectureGroup[] = [];
   const groups: ArchitectureGroup[] = [];
   const recordNodeInGroups = (node: ArchitectureNode): void => {
@@ -163,9 +163,14 @@ export function parseMermaid(source: string): ArchitectureGraph {
       const right = nodes[index + 1];
       if (!left || !right) continue;
       const operator = matches[index][0];
+      const isUndirected = operator === "---" || operator === "--" || operator === "==" || operator === "-.--";
+      const isBidirectional = operator === "<-->" || operator === "<-.->" || operator === "<==>" || isUndirected;
       if (operator.startsWith("<")) addEdge(graph, right.id, left.id);
       else addEdge(graph, left.id, right.id);
-      if (operator === "<-->" || operator === "<-.->" || operator === "<==>") addEdge(graph, left.id, right.id);
+      if (isBidirectional) {
+        if (operator.startsWith("<")) addEdge(graph, left.id, right.id);
+        else addEdge(graph, right.id, left.id);
+      }
     }
   }
   if (groups.length > 0) {
@@ -200,6 +205,8 @@ export function parseDrawio(source: string): ArchitectureGraph {
 
   const graph = emptyGraph();
   const stack: Array<{ name: string; value?: string; id?: string }> = [];
+  const swimlaneGroups = new Map<string, ArchitectureGroup>();
+  const nodeParents = new Map<string, string>();
   const tags = xml.match(/<!--[\s\S]*?-->|<\?[^>]*\?>|<!\[CDATA\[[\s\S]*?\]\]>|<[^>]+>/g) ?? [];
   for (const tag of tags) {
     if (tag.startsWith("<!--") || tag.startsWith("<?") || tag.startsWith("<![CDATA[")) continue;
@@ -220,7 +227,14 @@ export function parseDrawio(source: string): ArchitectureGraph {
     if (name === "mxCell" && id) {
       if (attrs.vertex === "1") {
         const label = cleanDiagramLabel(value ?? "");
-        addNode(graph, nodeFromLabel(id, label || id));
+        const node = nodeFromLabel(id, label || id);
+        if (attrs.parent && attrs.parent !== "0" && attrs.parent !== "1") {
+          nodeParents.set(id, attrs.parent);
+        }
+        if (/(?:^|;)(?:swimlane|container=1)/i.test(attrs.style ?? "")) {
+          swimlaneGroups.set(id, { id, label: node.label, nodeIds: [] });
+        }
+        addNode(graph, node);
       } else if (attrs.edge === "1" && attrs.source && attrs.target) {
         const style = attrs.style ?? "";
         const startArrow = /(?:^|;)startArrow=([^;]*)/i.exec(style)?.[1]?.toLowerCase();
@@ -240,6 +254,16 @@ export function parseDrawio(source: string): ArchitectureGraph {
       }
     }
     if (!tag.endsWith("/>")) stack.push({ name, value, id });
+  }
+  for (const [nodeId, parentId] of nodeParents) {
+    const group = swimlaneGroups.get(parentId);
+    if (!group) continue;
+    if (!group.nodeIds.includes(nodeId)) group.nodeIds.push(nodeId);
+    const node = graph.nodes.get(nodeId);
+    if (node && !node.group) node.group = parentId;
+  }
+  if (swimlaneGroups.size > 0) {
+    graph.groups = [...(graph.groups ?? []), ...swimlaneGroups.values()];
   }
   return graph;
 }
@@ -435,7 +459,18 @@ function splitArguments(value: string): string[] {
   const result: string[] = [];
   let current = "";
   let quote = "";
+  let escaped = false;
   for (const character of value) {
+    if (escaped) {
+      current += character;
+      escaped = false;
+      continue;
+    }
+    if (character === "\\" && quote) {
+      current += character;
+      escaped = true;
+      continue;
+    }
     if ((character === '"' || character === "'") && (!quote || quote === character)) quote = quote ? "" : character;
     if (character === "," && !quote) {
       result.push(current.trim());

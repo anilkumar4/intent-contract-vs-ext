@@ -603,32 +603,56 @@ export async function checkPathAgainstActivePolicy(root: string, targetPath: str
     return { file: repoPath, status: "no_session", message: "No active Intent Contract session." };
   }
   const active = await getActiveContract(root);
+  const contract = active.contract;
+  const isIgnored = Boolean(
+    contract.ignore?.some((pattern) => matchesPatterns(repoPath, [pattern]))
+  );
+  const severityFor = (rule: string, detector: string, fallback: "error" | "warning"): "error" | "warning" => {
+    const override = contract.severity_overrides?.[rule] ?? contract.severity_overrides?.[detector];
+    return override === "error" || override === "warning" ? override : fallback;
+  };
   const implicitReadOnly = [
     ".intent/**",
-    ...(active.contract.architecture?.diagram ? [active.contract.architecture.diagram] : [])
+    ...(contract.architecture?.diagram ? [contract.architecture.diagram] : [])
   ];
-  if (matchesPatterns(repoPath, implicitReadOnly) || matchesPatterns(repoPath, active.contract.scope.read_only)) {
+  if (matchesPatterns(repoPath, implicitReadOnly) || matchesPatterns(repoPath, contract.scope.read_only)) {
     return {
       file: repoPath,
       status: "read_only",
-      message: `BLOCKED: "${repoPath}" is protected read-only by Intent Contract "${active.contract.name}".`
+      message: `BLOCKED: "${repoPath}" is protected read-only by Intent Contract "${contract.name}".`
     };
   }
-  if (active.contract.forbid.includes("high_risk_files") && highRiskRule(repoPath, active.contract)) {
+  if (isIgnored) {
+    return { file: repoPath, status: "allowed", message: `OK: "${repoPath}" is ignored by Intent Contract "${contract.name}".` };
+  }
+  if (contract.forbid.includes("high_risk_files") && highRiskRule(repoPath, contract)) {
+    const sev = severityFor("high_risk_files", "high_risk_files", "warning");
     return {
       file: repoPath,
       status: "high_risk",
-      message: `WARNING: "${repoPath}" is classified as high-risk by Intent Contract "${active.contract.name}".`
+      message: `${sev === "error" ? "BLOCKED" : "WARNING"}: "${repoPath}" is classified as high-risk by Intent Contract "${contract.name}".`
     };
   }
-  if (!matchesPatterns(repoPath, active.contract.scope.modify)) {
+  if (!matchesPatterns(repoPath, contract.scope.modify)) {
+    const sev = severityFor("outside_modify", "scope", "warning");
     return {
       file: repoPath,
       status: "outside_modify",
-      message: `WARNING: "${repoPath}" is outside scope.modify for Intent Contract "${active.contract.name}".`
+      message: `${sev === "error" ? "BLOCKED" : "WARNING"}: "${repoPath}" is outside scope.modify for Intent Contract "${contract.name}".`
     };
   }
-  return { file: repoPath, status: "allowed", message: `OK: "${repoPath}" is permitted by Intent Contract "${active.contract.name}".` };
+  const symbolHints = contract.scope.modify_symbols.filter((entry) => {
+    const sep = entry.indexOf(":");
+    return sep > 0 && matchesPatterns(repoPath, [entry.slice(0, sep)]);
+  });
+  if (symbolHints.length > 0) {
+    return {
+      file: repoPath,
+      status: "allowed",
+      message: `OK: "${repoPath}" is permitted (symbol-scoped to: ${symbolHints.join(", ")}) by Intent Contract "${contract.name}".`
+    };
+  }
+  return { file: repoPath, status: "allowed", message: `OK: "${repoPath}" is permitted by Intent Contract "${contract.name}".` };
 }
 
 export function normalizeContractPath(value: string, root = process.cwd()): string {

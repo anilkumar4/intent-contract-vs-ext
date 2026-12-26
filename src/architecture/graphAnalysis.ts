@@ -81,7 +81,7 @@ export function findCycles(adjacency: Map<string, Set<string>>): string[][] {
         scc.push(w);
         if (w === v) break;
       }
-      if (scc.length > 1) {
+      if (scc.length > 1 || (scc.length === 1 && adjacency.get(v)?.has(v))) {
         cycles.push(scc.sort((a, b) => a.localeCompare(b)));
       }
     }
@@ -105,8 +105,9 @@ export function findTransitivePath(
   if (start === target) return undefined;
   const visited = new Set<string>([start]);
   const queue: Array<{ node: string; path: string[] }> = [{ node: start, path: [start] }];
-  while (queue.length > 0) {
-    const current = queue.shift()!;
+  let head = 0;
+  while (head < queue.length) {
+    const current = queue[head++];
     const neighbors = [...(adjacency.get(current.node) ?? [])].sort((a, b) => a.localeCompare(b));
     for (const next of neighbors) {
       if (next === target) {
@@ -119,6 +120,33 @@ export function findTransitivePath(
     }
   }
   return undefined;
+}
+
+export function findAllTransitivePaths(
+  adjacency: Map<string, Set<string>>,
+  start: string,
+  target: string,
+  maxPaths = 5
+): string[][] {
+  if (start === target || maxPaths <= 0) return [];
+  const results: string[][] = [];
+  const queue: Array<{ node: string; path: string[] }> = [{ node: start, path: [start] }];
+  let head = 0;
+  while (head < queue.length && results.length < maxPaths) {
+    const current = queue[head++];
+    const neighbors = [...(adjacency.get(current.node) ?? [])].sort((a, b) => a.localeCompare(b));
+    for (const next of neighbors) {
+      if (current.path.includes(next)) continue;
+      const nextPath = [...current.path, next];
+      if (next === target) {
+        results.push(nextPath);
+        if (results.length >= maxPaths) break;
+      } else if (nextPath.length <= 8) {
+        queue.push({ node: next, path: nextPath });
+      }
+    }
+  }
+  return results;
 }
 
 export function computeNodeMetrics(
@@ -173,7 +201,14 @@ export function findStaleDiagramEdges(
 }
 
 export function debtKey(entry: ArchDebtEntry): string {
-  return `${entry.rule}|${entry.sourceNode}|${entry.targetNode}|${entry.sourceFile.replace(/\\/g, "/")}|${entry.targetFile.replace(/\\/g, "/")}`;
+  // JSON array encoding eliminates delimiter collisions when names/paths contain `|`.
+  return JSON.stringify([
+    entry.rule,
+    entry.sourceNode,
+    entry.targetNode,
+    entry.sourceFile.replace(/\\/g, "/"),
+    entry.targetFile.replace(/\\/g, "/")
+  ]);
 }
 
 export async function readDebtBaseline(root: string, baselinePath: string): Promise<ArchDebtBaseline | undefined> {

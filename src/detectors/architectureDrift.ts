@@ -8,6 +8,7 @@ import {
   buildAdjacencyMap,
   computeNodeMetrics,
   debtKey,
+  findAllTransitivePaths,
   findCycles,
   findStaleDiagramEdges,
   findTransitivePath,
@@ -15,7 +16,8 @@ import {
   type ArchDebtEntry,
   type NodeMetrics
 } from "../architecture/graphAnalysis";
-import { gitBuffer, gitText } from "../git/cli";
+import { indexTreeImports } from "../architecture/graphIndex";
+import { gitBuffer, gitText, readBlobsBatch } from "../git/cli";
 import type { VirtualTreeFs } from "../git/virtualTree";
 import { toRepoPath } from "../util/paths";
 import { makeFinding } from "./finding";
@@ -99,7 +101,8 @@ export async function analyzeArchitectureDrift(
 }
 
 /**
- * Full-repository architecture audit scanning all tracked source files (not just git diff).
+ * Full-repository architecture audit reading tracked (and snapshotted) source files from `policyTree`
+ * so audits of non-HEAD refs never leak dirty working-tree files.
  */
 export async function auditArchitecture(
   root: string,
@@ -111,24 +114,47 @@ export async function auditArchitecture(
   if (!contract.architecture) {
     return emptyAnalysis();
   }
-  const raw = await gitText(root, ["ls-files", "-z"]).catch(() => "");
-  const tracked = raw.split("\0").map((entry) => entry.trim()).filter(Boolean);
-  const files: Array<{ file: string; content: string }> = [];
-  for (const repoFile of tracked) {
+  const treeRaw = await gitText(root, ["ls-tree", "-r", "-z", policyTree]).catch(() => "");
+  const entries: Array<{ file: string; blobSha: string }> = [];
+  for (const record of treeRaw.split("\0")) {
+    if (!record) continue;
+    const tab = record.indexOf("\t");
+    if (tab < 0) continue;
+    const [, type, blobSha] = record.slice(0, tab).split(" ");
+    if (type !== "blob" || !blobSha) continue;
+    const repoFile = record.slice(tab + 1).replace(/\\/g, "/");
     const extension = path.extname(repoFile).toLowerCase();
     if (!SOURCE_EXTENSIONS.has(extension)) continue;
-    const normalized = repoFile.replace(/\\/g, "/");
-    if (normalized.split("/").some((part) => part === "node_modules" || part === "dist" || part === "out" || part === ".git")) {
+    if (repoFile.split("/").some((part) => part === "node_modules" || part === "dist" || part === "out" || part === ".git" || part === "target" || part === ".venv")) {
       continue;
     }
-    try {
-      const abs = path.join(resolutionRoot, repoFile);
-      const stat = await fs.stat(abs);
-      if (!stat.isFile() || stat.size > MAX_AUDIT_FILE_BYTES) continue;
-      const content = await fs.readFile(abs, "utf8");
-      files.push({ file: normalized, content });
-    } catch {
-      continue;
+    entries.push({ file: repoFile, blobSha });
+  }
+  const files: Array<{ file: string; content: string }> = [];
+  if (entries.length > 0) {
+    const blobs = await readBlobsBatch(root, entries.map((e) => e.blobSha), MAX_AUDIT_FILE_BYTES);
+    for (const entry of entries) {
+      const buf = blobs.get(entry.blobSha);
+      if (!buf || buf.includes(0)) continue;
+      files.push({ file: entry.file, content: buf.toString("utf8") });
+    }
+  } else {
+    const raw = await gitText(root, ["ls-files", "-z"]).catch(() => "");
+    for (const repoFile of raw.split("\0").map((entry) => entry.trim()).filter(Boolean)) {
+      const extension = path.extname(repoFile).toLowerCase();
+      if (!SOURCE_EXTENSIONS.has(extension)) continue;
+      const normalized = repoFile.replace(/\\/g, "/");
+      if (normalized.split("/").some((part) => part === "node_modules" || part === "dist" || part === "out" || part === ".git")) {
+        continue;
+      }
+      try {
+        const abs = path.join(resolutionRoot, repoFile);
+        const stat = await fs.stat(abs);
+        if (!stat.isFile() || stat.size > MAX_AUDIT_FILE_BYTES) continue;
+        files.push({ file: normalized, content: await fs.readFile(abs, "utf8") });
+      } catch {
+        continue;
+      }
     }
   }
   return evaluateArchitectureFiles(root, policyTree, files, contract, contractFile, resolutionRoot, true);
@@ -201,12 +227,52 @@ export async function evaluateArchitectureFiles(
   const fileEdges: ResolvedImportEdge[] = [];
   const edgeWitness = new Map<DirectedArchitectureEdge, ResolvedImportEdge>();
   const candidateViolations: Array<{ finding: Finding; violation: ArchitectureViolation; debtEntry: ArchDebtEntry }> = [];
+  const nodeFileRep = new Map<string, string>();
+  const globsByNode = new Map(mappingResult.mappings.map((m) => [m.nodeId, m.patterns]));
 
-  for (const item of files) {
-    const sourcePath = item.file.replace(/\\/g, "/");
-    const imports = extractImportsForFile(sourcePath, item.content, typescript);
+  const needsFullGraph = !isFullRepoAudit && Boolean(
+    architecture.rules?.no_cycles ||
+    architecture.rules?.max_fan_out !== undefined ||
+    (architecture.forbid_edges ?? []).some((rule) => rule.transitive)
+  );
+
+  const overrideMap = new Map(files.map((item) => [item.file.replace(/\\/g, "/"), item.content]));
+  const changedFilesSet = new Set(overrideMap.keys());
+  const workItems: Array<{ file: string; imports: ImportRef[]; isChanged: boolean }> = [];
+
+  if (needsFullGraph) {
+    try {
+      const indexed = await indexTreeImports(
+        root,
+        policyTree,
+        SOURCE_EXTENSIONS,
+        (repoPath, content) => extractImportsForFile(repoPath, content, typescript),
+        overrideMap
+      );
+      for (const item of indexed.files) {
+        workItems.push({ file: item.file, imports: item.imports, isChanged: changedFilesSet.has(item.file) });
+      }
+    } catch {
+      for (const item of files) {
+        const sourcePath = item.file.replace(/\\/g, "/");
+        workItems.push({ file: sourcePath, imports: extractImportsForFile(sourcePath, item.content, typescript), isChanged: true });
+      }
+    }
+  } else {
+    for (const item of files) {
+      const sourcePath = item.file.replace(/\\/g, "/");
+      workItems.push({ file: sourcePath, imports: extractImportsForFile(sourcePath, item.content, typescript), isChanged: true });
+    }
+  }
+
+  for (const item of workItems) {
+    const sourcePath = item.file;
+    const imports = item.imports;
     if (!imports.length) continue;
     const sourceNode = matchNode(sourcePath, mappingResult.mappings);
+    if (sourceNode.nodeId && !nodeFileRep.has(sourceNode.nodeId)) {
+      nodeFileRep.set(sourceNode.nodeId, sourcePath);
+    }
 
     for (const imported of imports) {
       const resolved = await resolveImportForFile(
@@ -220,7 +286,7 @@ export async function evaluateArchitectureFiles(
         virtualFs
       );
       if (resolved.issue) {
-        if (!warningMessages.has(resolved.issue)) {
+        if (item.isChanged && !warningMessages.has(resolved.issue)) {
           warningMessages.add(resolved.issue);
           result.findings.push(warning(sourcePath, "import_resolution", resolved.issue, imported.line));
         }
@@ -233,12 +299,17 @@ export async function evaluateArchitectureFiles(
         line: imported.line,
         specifier: imported.specifier
       };
-      fileEdges.push(witness);
+      if (item.isChanged || isFullRepoAudit) {
+        fileEdges.push(witness);
+      }
 
       const targetNode = matchNode(resolved.targetPath, mappingResult.mappings);
+      if (targetNode.nodeId && !nodeFileRep.has(targetNode.nodeId)) {
+        nodeFileRep.set(targetNode.nodeId, resolved.targetPath);
+      }
       const mappingIssue = sourceNode.issue ?? targetNode.issue;
       if (mappingIssue) {
-        if (!isFullRepoAudit && !warningMessages.has(mappingIssue)) {
+        if (item.isChanged && !isFullRepoAudit && !warningMessages.has(mappingIssue)) {
           warningMessages.add(mappingIssue);
           result.findings.push(warning(sourcePath, "node_mapping", mappingIssue, imported.line));
         }
@@ -250,7 +321,10 @@ export async function evaluateArchitectureFiles(
       const targetId = targetNode.nodeId;
       const edge = `${sourceId}->${targetId}` as DirectedArchitectureEdge;
       observedEdgeSet.add(edge);
-      if (!edgeWitness.has(edge)) edgeWitness.set(edge, witness);
+      if (!edgeWitness.has(edge) || item.isChanged) edgeWitness.set(edge, witness);
+
+      // Per-edge violations apply to changed files (or every file in full-repo audit).
+      if (!item.isChanged && !isFullRepoAudit) continue;
 
       // 1. Direct forbid_edges check (applies in BOTH deny_unlisted_edges and allow_unless_forbidden).
       const directForbidden = (architecture.forbid_edges ?? []).find((rule) =>
@@ -278,11 +352,11 @@ export async function evaluateArchitectureFiles(
         });
       }
 
-      // 2. public_api_only check: imports crossing into another node must target entry files.
+      // 2. public_api_only check: imports crossing into another node must target package-root entry files.
       if (architecture.rules?.public_api_only?.enabled) {
         const entryFiles = new Set(architecture.rules.public_api_only.entry_files.map((e) => e.toLowerCase()));
-        const targetBase = path.posix.basename(resolved.targetPath).toLowerCase();
-        if (!entryFiles.has(targetBase)) {
+        const targetGlobs = globsByNode.get(targetId) ?? [];
+        if (!isNodeRootEntry(resolved.targetPath, targetGlobs, entryFiles)) {
           const message = `Public API Violation: \`${sourcePath}\` bypasses \`${targetId}\` public entrypoint and imports internal file \`${resolved.targetPath}\` (allowed entry files: ${[...entryFiles].join(", ")}).`;
           const detail: ArchitectureViolation = {
             sourceNode: sourceId,
@@ -297,7 +371,7 @@ export async function evaluateArchitectureFiles(
             debtEntry: { rule: "public_api_bypass", sourceNode: sourceId, targetNode: targetId, sourceFile: sourcePath, targetFile: resolved.targetPath },
             finding: makeFinding(
               "architecture_drift", sourcePath, "public_api_bypass", JSON.stringify(detail), "error", message, imported.line,
-              `Import from a public entrypoint (${[...entryFiles].join(", ")}) of "${targetId}" instead.`,
+              `Import from a root public entrypoint (${[...entryFiles].join(", ")}) of "${targetId}" instead.`,
               `${sourceId}=>${targetId}:${resolved.targetPath}`
             )
           });
@@ -343,14 +417,17 @@ export async function evaluateArchitectureFiles(
   const cycles = findCycles(adjacency);
   const metrics = computeNodeMetrics(result.graph.nodes.keys(), observedEdgeSet, cycles);
 
-  // 4. Transitive forbid_edges check.
+  // 4. Transitive forbid_edges check (matches node IDs or globs + multi-path attribution).
   for (const rule of architecture.forbid_edges ?? []) {
     if (!rule.transitive) continue;
     for (const fromNode of result.graph.nodes.keys()) {
-      if (!matchesNodeName(fromNode, rule.from)) continue;
+      const fromFile = nodeFileRep.get(fromNode) ?? "";
+      if (!matchesNodeOrPath(fromNode, fromFile, rule.from)) continue;
       for (const toNode of result.graph.nodes.keys()) {
-        if (!matchesNodeName(toNode, rule.to)) continue;
-        const chain = findTransitivePath(adjacency, fromNode, toNode);
+        const toFile = nodeFileRep.get(toNode) ?? "";
+        if (!matchesNodeOrPath(toNode, toFile, rule.to)) continue;
+        const chains = findAllTransitivePaths(adjacency, fromNode, toNode, 3);
+        const chain = chains[0] ?? findTransitivePath(adjacency, fromNode, toNode);
         if (!chain) continue;
         const firstEdge = `${chain[0]}->${chain[1]}` as DirectedArchitectureEdge;
         const witness = edgeWitness.get(firstEdge);
@@ -358,7 +435,10 @@ export async function evaluateArchitectureFiles(
         const targetFile = witness?.targetFile ?? toNode;
         const line = witness?.line ?? 1;
         const reasonSuffix = rule.reason ? ` (${rule.reason})` : "";
-        const message = `Architectural Drift: Transitive forbidden dependency ${chain.join(" → ")}${reasonSuffix}.`;
+        const extraPaths = chains.length > 1
+          ? ` (also via: ${chains.slice(1).map((c) => c.join(" → ")).join("; ")})`
+          : "";
+        const message = `Architectural Drift: Transitive forbidden dependency ${chain.join(" → ")}${reasonSuffix}${extraPaths}.`;
         const detail: ArchitectureViolation = {
           sourceNode: fromNode,
           targetNode: toNode,
@@ -819,11 +899,32 @@ Promise<{ targetPath?: string; internal: boolean; issue?: string }> {
   };
 }
 
+function isNodeRootEntry(targetPath: string, nodeGlobs: string[], entryFiles: Set<string>): boolean {
+  const normalized = targetPath.replace(/\\/g, "/");
+  const base = path.posix.basename(normalized).toLowerCase();
+  if (!entryFiles.has(base)) return false;
+  const targetDir = path.posix.dirname(normalized);
+  if (nodeGlobs.length === 0) return true;
+  for (const rawGlob of nodeGlobs) {
+    const glob = rawGlob.replace(/\\/g, "/").replace(/\/+$/, "");
+    const wildcardIdx = glob.search(/[*?[{]/);
+    const rootDir = wildcardIdx < 0
+      ? path.posix.dirname(glob)
+      : glob.slice(0, wildcardIdx).replace(/\/+$/, "");
+    if (!rootDir || rootDir === ".") {
+      if (targetDir === "." || !targetDir.includes("/")) return true;
+      continue;
+    }
+    if (targetDir === rootDir) return true;
+  }
+  return false;
+}
+
 function isKnownExternalNamespace(specifier: string, extension: string): boolean {
   const lower = specifier.toLowerCase();
   const prefixes = extension === ".cs"
-    ? ["system", "microsoft.", "xunit.", "nunit.", "newtonsoft.", "moq.", "fluentassertions.", "serilog.", "automapper.", "dapper.", "azure."]
-    : ["java.", "javax.", "jdk.", "sun.", "kotlin.", "kotlinx.", "org.junit.", "org.testng.", "org.slf4j.", "org.apache.", "org.springframework.", "org.hibernate.", "com.google.", "com.fasterxml.", "com.squareup.", "io.netty.", "io.ktor.", "android.", "androidx."];
+    ? ["system", "microsoft.", "xunit.", "nunit.", "newtonsoft.", "moq.", "fluentassertions.", "serilog.", "automapper.", "dapper.", "azure.", "mediatr.", "polly.", "fluentvalidation.", "npgsql."]
+    : ["java.", "javax.", "jdk.", "sun.", "kotlin.", "kotlinx.", "org.junit.", "org.testng.", "org.mockito.", "org.slf4j.", "org.apache.", "org.springframework.", "org.hibernate.", "com.google.", "com.fasterxml.", "com.squareup.", "com.amazonaws.", "io.netty.", "io.ktor.", "io.grpc.", "android.", "androidx."];
   return prefixes.some((prefix) => lower === prefix.replace(/\.$/, "") || lower.startsWith(prefix));
 }
 

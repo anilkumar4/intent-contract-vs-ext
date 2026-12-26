@@ -22,15 +22,21 @@ export interface GeneratedArchitecture {
   suggestedLayers: SuggestedLayer[];
 }
 
-const SKIP_DIRS = new Set([".git", "node_modules", "dist", "out", "build", "coverage", ".vscode-test"]);
+const SKIP_DIRS = new Set([
+  ".git", "node_modules", "dist", "out", "build", "coverage",
+  ".vscode-test", ".venv", "target", ".next", "vendor", "__pycache__", "bin", "obj"
+]);
+
+const TEST_FILE_RE = /(?:^|\/)(?:__tests__|tests?|spec)\/|(?:\.(?:test|spec)|_test)\.[a-z0-9]+$/i;
 
 export async function generateArchitectureFromCode(
   root: string,
-  options: { format?: "mermaid" | "drawio"; depth?: number } = {}
+  options: { format?: "mermaid" | "drawio"; depth?: number; excludeTests?: boolean } = {}
 ): Promise<GeneratedArchitecture> {
   const format = options.format ?? "mermaid";
   const depth = Math.max(1, Math.min(5, Math.floor(options.depth ?? 2)));
-  const repoFiles = await listSourceFiles(root);
+  const excludeTests = options.excludeTests ?? true;
+  const repoFiles = await listSourceFiles(root, excludeTests);
   const archCtx = await loadArchResolutionContext(root);
 
   const fileGroups = new Map<string, number>();
@@ -102,14 +108,16 @@ export async function generateArchitectureFromCode(
     outgoingByGroup.set(edge.from, list);
   }
 
-  const suggestedLayers: SuggestedLayer[] = nodes.map((node) => ({
-    name: node.id,
-    globs: [node.glob],
-    can_depend_on: (outgoingByGroup.get(node.label) ?? [])
-      .map((targetLabel) => idMap.get(targetLabel))
-      .filter((id): id is string => Boolean(id))
-      .sort()
-  }));
+  const suggestedLayers: SuggestedLayer[] = topologicalSortLayers(
+    nodes.map((node) => ({
+      name: node.id,
+      globs: [node.glob],
+      can_depend_on: (outgoingByGroup.get(node.label) ?? [])
+        .map((targetLabel) => idMap.get(targetLabel))
+        .filter((id): id is string => Boolean(id))
+        .sort()
+    }))
+  );
 
   const content = format === "drawio"
     ? renderDrawio(nodes, edges, idMap)
@@ -203,29 +211,52 @@ function escapeXml(value: string): string {
     .replace(/"/g, "&quot;");
 }
 
-async function listSourceFiles(root: string): Promise<string[]> {
-  const raw = await gitText(root, ["ls-files", "-z"]).catch(() => "");
-  const tracked = raw.split("\0").map((entry) => entry.trim().replace(/\\/g, "/")).filter(Boolean);
-  if (tracked.length > 0) {
-    return tracked.filter((file) => {
+function topologicalSortLayers(layers: SuggestedLayer[]): SuggestedLayer[] {
+  const byName = new Map(layers.map((l) => [l.name, l]));
+  const visited = new Set<string>();
+  const visiting = new Set<string>();
+  const ordered: SuggestedLayer[] = [];
+  const visit = (name: string): void => {
+    if (visited.has(name) || visiting.has(name)) return;
+    const layer = byName.get(name);
+    if (!layer) return;
+    visiting.add(name);
+    for (const dep of layer.can_depend_on) visit(dep);
+    visiting.delete(name);
+    visited.add(name);
+    ordered.push(layer);
+  };
+  for (const layer of [...layers].sort((a, b) => a.name.localeCompare(b.name))) {
+    visit(layer.name);
+  }
+  return ordered;
+}
+
+async function listSourceFiles(root: string, excludeTests: boolean): Promise<string[]> {
+  const raw = await gitText(root, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"]).catch(() => "");
+  const discovered = [...new Set(raw.split("\0").map((entry) => entry.trim().replace(/\\/g, "/")).filter(Boolean))];
+  if (discovered.length > 0) {
+    return discovered.filter((file) => {
       if (!SOURCE_EXTENSIONS.has(path.posix.extname(file).toLowerCase())) return false;
+      if (excludeTests && TEST_FILE_RE.test(file)) return false;
       return !file.split("/").some((part) => SKIP_DIRS.has(part));
     }).sort();
   }
   const collected: string[] = [];
-  await walkDir(root, root, collected);
+  await walkDir(root, root, collected, excludeTests);
   return collected.sort();
 }
 
-async function walkDir(root: string, dir: string, out: string[]): Promise<void> {
+async function walkDir(root: string, dir: string, out: string[], excludeTests: boolean): Promise<void> {
   const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => []);
   for (const entry of entries) {
     if (SKIP_DIRS.has(entry.name)) continue;
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) {
-      await walkDir(root, full, out);
+      await walkDir(root, full, out, excludeTests);
     } else if (entry.isFile()) {
       const rel = path.relative(root, full).replace(/\\/g, "/");
+      if (excludeTests && TEST_FILE_RE.test(rel)) continue;
       if (SOURCE_EXTENSIONS.has(path.posix.extname(rel).toLowerCase())) {
         out.push(rel);
       }
