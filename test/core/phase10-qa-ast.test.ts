@@ -80,7 +80,8 @@ import { evaluateQuarantineLedger, loadQuarantineLedger } from "../../src/qa/qua
 import { compareTestReports, computeDiffCoverage, parseTestReportContent } from "../../src/qa/reportDelta";
 import { analyzeTestImpact } from "../../src/qa/testImpact";
 import { buildContractCoverageMatrix, checkRequirementTraceabilityAsync } from "../../src/qa/traceability";
-import { formatHistoryExport } from "../../src/state/historyExport";
+import { buildHistoryParquetBuffer, buildHistorySqliteBuffer, formatHistoryExport, writeHistoryExport } from "../../src/state/historyExport";
+import { installLocalGrammars, resolveBundledTreeSitterWasmPath } from "../../src/ast/treeSitterAdapter";
 import { writeSignedReceipt } from "../../src/state/signedReceipt";
 import { IntentTestingController } from "../../src/ui/testingController";
 
@@ -482,7 +483,63 @@ impl Wallet {
     expect(formatHistoryExport(sample, "csv")).toContain(`"feat, ""v2"""`);
     const sql = formatHistoryExport(sample, "sql");
     expect(sql).toContain("CREATE TABLE IF NOT EXISTS intent_drift_history");
-    expect(sql).toContain("duckdb");
+
+    // Real binary SQLite 3 export (pure-WASM sql.js)
+    const sqliteBytes = await buildHistorySqliteBuffer(sample);
+    expect(Buffer.from(sqliteBytes.subarray(0, 16)).toString("ascii")).toBe("SQLite format 3\0");
+    const sqlitePath = path.join(repo, "drift.sqlite");
+    await writeHistoryExport(sample, "sqlite", sqlitePath);
+    const { DatabaseSync } = await import("node:sqlite");
+    const db = new DatabaseSync(sqlitePath);
+    try {
+      const rows = db.prepare("SELECT contract_name, error_count, warning_count, total_ms FROM intent_drift_history").all() as Array<{
+        contract_name: string;
+        error_count: number;
+        warning_count: number;
+        total_ms: number;
+      }>;
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ contract_name: "feat, \"v2\"", error_count: 1, warning_count: 2, total_ms: 42 });
+    } finally {
+      db.close();
+    }
+
+    // Real binary Apache Parquet export (pure-JS hyparquet-writer)
+    const parquetBytes = buildHistoryParquetBuffer(sample);
+    expect(Buffer.from(parquetBytes.subarray(0, 4)).toString("ascii")).toBe("PAR1");
+    expect(Buffer.from(parquetBytes.subarray(-4)).toString("ascii")).toBe("PAR1");
+    const parquetEmpty = buildHistoryParquetBuffer([]);
+    expect(Buffer.from(parquetEmpty.subarray(0, 4)).toString("ascii")).toBe("PAR1");
+    const hyparquet = await import("hyparquet");
+    const parquetArrayBuf = parquetBytes.buffer.slice(parquetBytes.byteOffset, parquetBytes.byteOffset + parquetBytes.byteLength) as ArrayBuffer;
+    const pqRows = await hyparquet.parquetReadObjects({ file: parquetArrayBuf });
+    expect(pqRows).toHaveLength(1);
+    expect(pqRows[0]).toMatchObject({ contract_name: "feat, \"v2\"", error_count: 1, warning_count: 2, total_ms: 42 });
+
+    // Bundled web-tree-sitter WASM runtime + offline local grammar installer
+    const bundledWasm = await resolveBundledTreeSitterWasmPath();
+    expect(bundledWasm).toBeTruthy();
+    const fakeGrammarSrc = path.join(repo, "grammar-src");
+    await fs.mkdir(fakeGrammarSrc, { recursive: true });
+    await fs.writeFile(path.join(fakeGrammarSrc, "tree-sitter-go.wasm"), Buffer.from([0x00, 0x61, 0x73, 0x6d]));
+    const installed = await installLocalGrammars(repo, fakeGrammarSrc);
+    expect(installed.installed).toEqual(["go"]);
+    expect(installed.missing).toContain("python");
+
+    // CLI grammars status & history --export sqlite/parquet via bundled dist/cli.js
+    await execFileAsync("git", ["init"], { cwd: repo });
+    await fs.writeFile(path.join(repo, ".intent", "history.jsonl"), JSON.stringify(sample[0]) + "\n", "utf8");
+    const cliPath = path.resolve(__dirname, "../../dist/cli.js");
+    const { stdout: gOut } = await execFileAsync(process.execPath, [cliPath, `--workspace=${repo}`, "grammars", "status", "--format", "json"]);
+    const gStatus = JSON.parse(gOut) as { runtimeBundled: boolean; discovered: Record<string, string> };
+    expect(gStatus.runtimeBundled).toBe(true);
+    expect(gStatus.discovered.go).toContain("tree-sitter-go.wasm");
+    const cliSqlite = path.join(repo, "cli-drift.sqlite");
+    const cliParquet = path.join(repo, "cli-drift.parquet");
+    await execFileAsync(process.execPath, [cliPath, `--workspace=${repo}`, "history", "--export", "sqlite", "--output", cliSqlite]);
+    await execFileAsync(process.execPath, [cliPath, `--workspace=${repo}`, "history", "--export", "parquet", "--output", cliParquet]);
+    expect((await fs.readFile(cliSqlite)).subarray(0, 16).toString("ascii")).toBe("SQLite format 3\0");
+    expect((await fs.readFile(cliParquet)).subarray(0, 4).toString("ascii")).toBe("PAR1");
 
     // Attestation script verifies Ed25519 signature & commit SHA binding
     const { privateKey, publicKey } = crypto.generateKeyPairSync("ed25519");

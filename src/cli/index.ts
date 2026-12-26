@@ -26,6 +26,7 @@ import { generateComplianceReport } from "../state/report";
 import { verifySignedReceiptFile, writeSignedReceipt } from "../state/signedReceipt";
 import { appendHistoryEntry, readHistoryEntries, summarizeHistory } from "../state/history";
 import { formatHistoryExport, writeHistoryExport, type HistoryExportFormat } from "../state/historyExport";
+import { installLocalGrammars, probeTreeSitterAvailability, resolveBundledTreeSitterWasmPath, TREE_SITTER_GRAMMAR_FILES } from "../ast/treeSitterAdapter";
 import { evaluateQuarantineLedger, loadQuarantineLedger } from "../qa/quarantine";
 import { evaluateMutationScoreOnChanges, parseMutationReportFile } from "../qa/mutationScore";
 import { policyTreeHash as sessionPolicyTreeHash } from "../runtime/contracts";
@@ -206,14 +207,16 @@ export async function runCli(argv: string[], workingDirectory = process.cwd()): 
       const exportIdx = filtered.indexOf("--export");
       if (exportIdx >= 0) {
         const exportFmt = requireValue(filtered, exportIdx + 1, "--export") as HistoryExportFormat;
-        if (exportFmt !== "json" && exportFmt !== "csv" && exportFmt !== "sql") {
-          throw new Error("--export must be json, csv, or sql.");
+        if (!["json", "csv", "sql", "sqlite", "parquet"].includes(exportFmt)) {
+          throw new Error("--export must be json, csv, sql, sqlite, or parquet.");
         }
         const outIdx = filtered.indexOf("--output");
         if (outIdx >= 0) {
           const outPath = path.resolve(workspace, requireValue(filtered, outIdx + 1, "--output"));
           await writeHistoryExport(entries, exportFmt, outPath);
           process.stdout.write(`Exported ${entries.length} history entry(ies) as ${exportFmt} to ${outPath}.\n`);
+        } else if (exportFmt === "sqlite" || exportFmt === "parquet") {
+          throw new Error(`--output <path> is required for binary export format "${exportFmt}".`);
         } else {
           process.stdout.write(formatHistoryExport(entries, exportFmt));
         }
@@ -268,6 +271,46 @@ export async function runCli(argv: string[], workingDirectory = process.cwd()): 
         );
       }
       return evalResult.passed ? 0 : 1;
+    }
+    if (command === "grammars") {
+      const sub = filtered[1] ?? "status";
+      if (sub === "status") {
+        const wasmPath = await resolveBundledTreeSitterWasmPath();
+        const probe = await probeTreeSitterAvailability({ repoRoot: root });
+        const fmtIdx = filtered.indexOf("--format");
+        const format = fmtIdx >= 0 ? requireValue(filtered, fmtIdx + 1, "--format") : "text";
+        const payload = {
+          runtimeBundled: Boolean(wasmPath),
+          runtimeWasmPath: wasmPath ?? null,
+          expectedGrammars: TREE_SITTER_GRAMMAR_FILES,
+          discovered: Object.fromEntries(probe.grammarPaths)
+        };
+        if (format === "json") {
+          process.stdout.write(JSON.stringify(payload, null, 2) + "\n");
+        } else {
+          process.stdout.write(`Tree-sitter WASM runtime bundled: ${payload.runtimeBundled ? "yes" : "no"}\n`);
+          process.stdout.write(`Discovered grammars (${probe.grammarPaths.size}/${Object.keys(TREE_SITTER_GRAMMAR_FILES).length}):\n`);
+          for (const [lang, fileName] of Object.entries(TREE_SITTER_GRAMMAR_FILES)) {
+            const found = probe.grammarPaths.get(lang as keyof typeof TREE_SITTER_GRAMMAR_FILES);
+            process.stdout.write(`  - ${lang}: ${found ?? `missing (${fileName})`}\n`);
+          }
+        }
+        return 0;
+      }
+      if (sub === "install") {
+        const fromIdx = filtered.indexOf("--from");
+        if (fromIdx < 0) {
+          throw new Error("Usage: intent-contract grammars install --from <local-grammar-dir>");
+        }
+        const sourceDir = path.resolve(workspace, requireValue(filtered, fromIdx + 1, "--from"));
+        const res = await installLocalGrammars(root, sourceDir);
+        process.stdout.write(`Installed ${res.installed.length} grammar(s) into ${res.targetDir}: ${res.installed.join(", ") || "none"}.\n`);
+        if (res.missing.length > 0) {
+          process.stdout.write(`Not found in source directory: ${res.missing.join(", ")}.\n`);
+        }
+        return res.installed.length > 0 ? 0 : 1;
+      }
+      throw new Error("Usage: intent-contract grammars <status|install --from <dir>> [--format text|json]");
     }
     if (command === "report") {
       const options = parseReportOptions(filtered.slice(1));
@@ -790,7 +833,8 @@ function writeUsage(): void {
     "  intent-contract arch init [--format mermaid|drawio] [--depth <n>] [--output <path>]\n" +
     "  intent-contract report [--output <path>] [--badge <path>] [--pr-comment <path>] [--sign-key <ed25519.pem>]\n" +
     "  intent-contract report --verify <receipt.json> [--public-key <pub.pem>]\n" +
-    "  intent-contract history [--limit <n>] [--format text|json] [--export json|csv|sql [--output <path>]]\n" +
+    "  intent-contract history [--limit <n>] [--format text|json] [--export json|csv|sql|sqlite|parquet [--output <path>]]\n" +
+    "  intent-contract grammars <status|install --from <dir>> [--format text|json]\n" +
     "  intent-contract quarantine [--file <path>] [--format text|json]\n" +
     "  intent-contract mutation --report <path> [--min-kill-rate <pct>] [--format text|json]\n" +
     "  intent-contract verify-tests --baseline <report> --current <report> [--min-coverage <pct>] [--format text|json]\n" +

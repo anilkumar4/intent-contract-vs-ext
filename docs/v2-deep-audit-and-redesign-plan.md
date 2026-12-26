@@ -295,7 +295,7 @@ flowchart TD
 **Objective:** Give **QA Engineers / SDETs** and **Engineering Leaders** deterministic, CI-grade verification that AI-generated tests actually catch bugs and trace back to requirements.
 
 ### 7.1 AST & Multi-Language Test Integrity Hardening
-- [x] Fix `src/ast/treeSitterAdapter.ts`: document exact install check with explicit UI warning (`probeTreeSitterAvailability()` + `onWarning`) instead of silent `undefined` (optional `web-tree-sitter` runtime stays user-supplied to keep the offline VSIX at 2.7 MB), fix `/skip\b/` false positives on names/strings, extract multiline assertions, extract mocks, and fix Go `type_spec` child lookup (plus out-of-bounds `collectDecoratorsText` guard).
+- [x] Fix `src/ast/treeSitterAdapter.ts`: bundle pure-WASM `web-tree-sitter` `0.27.3` runtime (`dist/web-tree-sitter.wasm`, `207.77 KB`) with `0.20+`/`0.27+` runtime normalization, offline `intent-contract grammars status|install --from <dir>` CLI, and explicit UI warnings (`probeTreeSitterAvailability()` + `onWarning`) instead of silent `undefined` (language `.wasm` packs remain user-supplied instead of bundling the 51.8 MB `tree-sitter-wasms` package); fix `/skip\b/` false positives on names/strings, extract multiline assertions, extract mocks, and fix Go `type_spec` child lookup (plus out-of-bounds `collectDecoratorsText` guard).
 - [x] Fix `src/ast/adapter.ts`: key `cachedWasmAdapters` cache by repo/setting hash and invalidate on config change (`invalidateAstAdapterCache()` wired in `src/extension.ts`).
 - [x] Fix `src/ast/tsAdapter.ts`: handle `export { foo }`, `export default`, `module.exports`, `describe.skip`/`.only` inheritance, `test.each`, `expect.soft`/`.poll`, `node:assert`, Chai, Cypress, `sinon`/`nock`/`msw`, and `await Promise.all([expect(...)])`.
 - [x] Fix `src/ast/multiLangAdapter.ts`: stop matching `"import ("` inside Go strings/comments, make `findMatchingBraceLine` comment/string/raw-string aware, fix Python `"not"`/`"#fff"` and in-body `pytest.skip(...)`, preserve `//` in URLs, support braceless `if`/`else`/`match`, and preserve Rust `impl` / nested class `qualifiedName`.
@@ -313,7 +313,7 @@ flowchart TD
 - [x] **Policy Self-Test Parity (`src/qa/policyTest.ts`):** Add repo-containment guards, deduplicate findings, test warning-level rules (`expect_severity`), and run `applyContractPolicyAdjustments`, `api_contract`, license checks, and `architecture_drift`.
 
 ### 7.3 Enterprise Control Plane Export
-- [x] Portable **JSON / CSV / SQLite-DDL SQL drift history export** (`src/state/historyExport.ts` + CLI `history --export json|csv|sql [--output <path>]`) with commented DuckDB Parquet materialization recipe *(zero native `better-sqlite3` / `apache-arrow` addon bloat so the offline cross-platform VSIX remains 2.7 MB and Remote-Linux compatible)*.
+- [x] **Real Binary SQLite & Apache Parquet Drift History Export** (`src/state/historyExport.ts` + CLI `history --export json|csv|sql|sqlite|parquet [--output <path>]`): pure-WASM `sql.js` (`dist/sql-wasm.wasm`, `672.15 KB`) writes binary SQLite 3 databases and pure-JS `hyparquet-writer` writes binary Apache Parquet (`.parquet`) files — zero native C++ addons, keeping the offline VSIX at `3.2 MB` and Remote-Linux compatible.
 - [x] **PR / Merge-Queue Attestation Integration:** Zero-dependency `scripts/attest-receipt.mjs` helper + `.github/workflows/receipt-attestation.example.yml` binding v2 Ed25519 signed receipts to commit SHAs and emitting GitHub Check-Run / GitLab note summaries.
 
 ---

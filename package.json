@@ -427,7 +427,10 @@
       {
         "name": "intent-contract",
         "owner": "intent-contract",
-        "fileLocation": ["relative", "${workspaceFolder}"],
+        "fileLocation": [
+          "relative",
+          "${workspaceFolder}"
+        ],
         "pattern": {
           "regexp": "^(ERROR|WARNING)\\s+([^:\\s]+):(\\d+)\\s+(.*)$",
           "severity": 1,
@@ -471,12 +474,30 @@
         "name": "intent",
         "description": "Inspect Intent Contract scope, run checks, audit architecture, and generate remediation prompts.",
         "commands": [
-          { "name": "status", "description": "Show active contract session status" },
-          { "name": "scope", "description": "List allowed modify and read-only scope globs" },
-          { "name": "check", "description": "Run strict contract verification" },
-          { "name": "explain", "description": "Explain current findings" },
-          { "name": "prompt", "description": "Generate corrective prompt for AI agents" },
-          { "name": "audit", "description": "Run full-repo architecture audit" }
+          {
+            "name": "status",
+            "description": "Show active contract session status"
+          },
+          {
+            "name": "scope",
+            "description": "List allowed modify and read-only scope globs"
+          },
+          {
+            "name": "check",
+            "description": "Run strict contract verification"
+          },
+          {
+            "name": "explain",
+            "description": "Explain current findings"
+          },
+          {
+            "name": "prompt",
+            "description": "Generate corrective prompt for AI agents"
+          },
+          {
+            "name": "audit",
+            "description": "Run full-repo architecture audit"
+          }
         ]
       }
     ],
@@ -503,8 +524,12 @@
         "inputSchema": {
           "type": "object",
           "properties": {
-            "dryRun": { "type": "boolean" },
-            "confirm": { "type": "boolean" }
+            "dryRun": {
+              "type": "boolean"
+            },
+            "confirm": {
+              "type": "boolean"
+            }
           }
         }
       }
@@ -586,10 +611,13 @@
     "@vscode/test-electron": "^2.4.1",
     "@vscode/vsce": "^4.0.0",
     "esbuild": "^0.28.2",
+    "hyparquet-writer": "^0.18.12",
     "mermaid": "^10.9.8",
+    "sql.js": "^1.17.0",
     "typescript": "^5.6.2",
     "vite": "^7.3.7",
-    "vitest": "^4.1.12"
+    "vitest": "^4.1.12",
+    "web-tree-sitter": "^0.27.3"
   },
   "bugs": {
     "url": "https://github.com/anilkumar4/intent-contract-vs-ext/issues"
