@@ -132,6 +132,7 @@ export async function generateArchitectureDiagramPrompt(repoRoot: string, engine
     const generated = await engine.generateArchitecture(repoRoot, { format: format.value, depth: 2 });
     const relOut = format.value === "drawio" ? "docs/architecture.drawio" : "docs/architecture.mmd";
     const absOut = path.join(repoRoot, relOut);
+    if (!(await confirmOverwriteIfExists(absOut, relOut))) return;
     await fs.mkdir(path.dirname(absOut), { recursive: true });
     await fs.writeFile(absOut, generated.content, "utf8");
     const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(absOut));
@@ -151,7 +152,9 @@ export async function applyPresetTemplate(repoRoot: string): Promise<void> {
   );
   if (!picked) return;
   const { preset } = picked;
+  const relPath = `.intent/${preset.id}.yaml`;
   const filePath = path.join(repoRoot, ".intent", `${preset.id}.yaml`);
+  if (!(await confirmOverwriteIfExists(filePath, relPath))) return;
   await fs.mkdir(path.dirname(filePath), { recursive: true });
   const yamlContent = [
     `name: ${preset.id}`,
@@ -169,6 +172,22 @@ export async function applyPresetTemplate(repoRoot: string): Promise<void> {
   await fs.writeFile(filePath, yamlContent, "utf8");
   const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(filePath));
   await vscode.window.showTextDocument(doc);
+}
+
+export async function confirmDestructiveAction(message: string, actionLabel: string): Promise<boolean> {
+  const shouldConfirm = vscode.workspace.getConfiguration("intentContract").get<boolean>("confirmDestructiveActions", true);
+  if (!shouldConfirm) return true;
+  const answer = await vscode.window.showWarningMessage(message, { modal: true }, actionLabel);
+  return answer === actionLabel;
+}
+
+async function confirmOverwriteIfExists(absPath: string, displayPath: string): Promise<boolean> {
+  try {
+    await fs.access(absPath);
+  } catch {
+    return true;
+  }
+  return confirmDestructiveAction(`"${displayPath}" already exists. Overwrite it?`, "Overwrite");
 }
 
 export async function exportComplianceReport(

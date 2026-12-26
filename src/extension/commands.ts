@@ -13,6 +13,7 @@ import { VisualContractBuilderPanel } from "../ui/visualBuilder";
 import {
   applyPresetTemplate,
   configureAgentsPrompt,
+  confirmDestructiveAction,
   errorMessage,
   exportComplianceReport,
   generateArchitectureDiagramPrompt,
@@ -125,10 +126,14 @@ export function registerExtensionCommands(context: vscode.ExtensionContext, cont
         () => controller.runCheck(),
         async (file: string) => {
           const currentRoot = controller.getRoot();
-          if (currentRoot) {
-            await revertIntentFile(currentRoot, file);
-            await controller.runCheck();
-          }
+          if (!currentRoot) return;
+          const ok = await confirmDestructiveAction(
+            `Revert "${file}" to the captured Intent Contract baseline?`,
+            "Revert File"
+          );
+          if (!ok) return;
+          await revertIntentFile(currentRoot, file);
+          await controller.runCheck();
         }
       );
     }),
@@ -160,6 +165,11 @@ export function registerExtensionCommands(context: vscode.ExtensionContext, cont
       const target = unwrapFinding(value) ?? await controller.chooseCurrentFinding();
       const repoRoot = controller.getRoot();
       if (!target || !repoRoot) return;
+      const ok = await confirmDestructiveAction(
+        `Revert hunk at ${target.file}:${target.line ?? 1} to the captured baseline?`,
+        "Revert Hunk"
+      );
+      if (!ok) return;
       try {
         const reverted = await revertIntentHunk(repoRoot, target.file, target.line ?? 1);
         if (!reverted) {
@@ -176,6 +186,11 @@ export function registerExtensionCommands(context: vscode.ExtensionContext, cont
       const target = unwrapFinding(value) ?? await controller.chooseCurrentFinding();
       const repoRoot = controller.getRoot();
       if (!target || !repoRoot) return;
+      const ok = await confirmDestructiveAction(
+        `Restore AST symbol at ${target.file}:${target.line ?? 1} to its baseline version?`,
+        "Restore Symbol"
+      );
+      if (!ok) return;
       try {
         const res = await revertIntentSymbol(repoRoot, target.file, target.line ?? 1);
         if (!res.restored) {

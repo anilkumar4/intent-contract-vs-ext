@@ -14,7 +14,9 @@ export const AGENT_TARGETS: SyncTarget[] = [
   { name: "Cursor Rules", relativePath: ".cursor/rules/intent-contract.mdc" },
   { name: "Antigravity Rules", relativePath: ".agents/rules/intent-contract.md" },
   { name: "Claude Instructions", relativePath: "CLAUDE.md" },
-  { name: "Copilot Instructions", relativePath: ".github/copilot-instructions.md" }
+  { name: "Copilot Instructions", relativePath: ".github/copilot-instructions.md" },
+  { name: "Codex Instructions", relativePath: "AGENTS.md" },
+  { name: "OpenCode Rules", relativePath: ".opencode/rules/intent-contract.md" }
 ];
 
 export function isAgentSyncTargetPath(repoPath: string): boolean {
@@ -36,9 +38,13 @@ export function isPureAgentSyncChange(
 ): boolean {
   if (!isAgentSyncTargetPath(filePath)) return false;
   if (afterContent === undefined) return false;
-  const expectedSection = renderTaskPromptSection(contract).replace(/\r\n/g, "\n");
+  const candidates = [
+    renderTaskPromptSection(contract, true),
+    renderTaskPromptSection(contract, false)
+  ].map((s) => s.replace(/\r\n/g, "\n"));
   const normalizedAfter = afterContent.replace(/\r\n/g, "\n");
-  if (!normalizedAfter.includes(expectedSection)) return false;
+  const expectedSection = candidates.find((c) => normalizedAfter.includes(c));
+  if (!expectedSection) return false;
 
   if (status === "A") {
     return normalizedAfter.trim() === expectedSection.trim();
@@ -78,7 +84,8 @@ function removeDormantOrTaskBlock(content: string): string {
 }
 
 export async function syncActiveContractToAgents(root: string, contract: Contract): Promise<string[]> {
-  const content = renderTaskPromptSection(contract);
+  const hasMcp = await hasAnyMcpConfig(root);
+  const content = renderTaskPromptSection(contract, hasMcp);
   const updatedTargets: string[] = [];
 
   for (const target of AGENT_TARGETS) {
@@ -103,9 +110,12 @@ export async function syncActiveContractToAgents(root: string, contract: Contrac
     }
 
     if (!fileExists) {
-      // Do not automatically create .github/copilot-instructions.md or CLAUDE.md if they do not exist.
-      // .github is a standard repo directory for workflows/CI; its presence does not mean Copilot instructions should be synthesized.
-      if (target.relativePath === ".github/copilot-instructions.md" || target.relativePath === "CLAUDE.md") {
+      // Do not automatically create .github/copilot-instructions.md, CLAUDE.md, or AGENTS.md if they do not exist.
+      if (
+        target.relativePath === ".github/copilot-instructions.md" ||
+        target.relativePath === "CLAUDE.md" ||
+        target.relativePath === "AGENTS.md"
+      ) {
         continue;
       }
       if (!target.relativePath.includes("/") || !parentExists) {
@@ -169,7 +179,7 @@ export function extractUserContent(content: string): string {
   return `${before.trim()}\n${after.trim()}`.trim();
 }
 
-export function renderTaskPromptSection(contract: Contract): string {
+export function renderTaskPromptSection(contract: Contract, hasMcp = true): string {
   const modifyList = contract.scope.modify.map((m) => `- \`${m}\``).join("\n");
   const symbolList = contract.scope.modify_symbols?.length
     ? contract.scope.modify_symbols.map((s) => `- \`${s}\``).join("\n")
@@ -189,6 +199,9 @@ export function renderTaskPromptSection(contract: Contract): string {
     }
   }
 
+  const verificationHint = hasMcp
+    ? "Before finishing your turn or reporting completion, invoke the MCP tool `verify_intent_contract` or `self_heal_contract` to ensure zero active violations."
+    : "Before finishing your turn or reporting completion, run `intent-contract check` to ensure zero active violations.";
   return `${TASK_START_TAG}
 ## 🛡️ Active Task Intent Contract: ${contract.name}
 **Task Intent**: ${contract.intent}
@@ -205,8 +218,20 @@ ${readOnlyList}
 ### 🚫 Strictly Forbidden Actions
 ${forbidList}${archSection}
 > [!IMPORTANT]
-> This repository is actively guarded by **Intent Contract**. Before finishing your turn or reporting completion, invoke the MCP tool \`verify_intent_contract\` or \`self_heal_contract\` to ensure zero active violations.
+> This repository is actively guarded by **Intent Contract**. ${verificationHint}
 ${TASK_END_TAG}`;
+}
+
+async function hasAnyMcpConfig(root: string): Promise<boolean> {
+  for (const rel of [".mcp.json", ".cursor/mcp.json", ".agents/mcp_config.json", ".vscode/mcp.json"]) {
+    try {
+      await fs.access(path.join(root, rel));
+      return true;
+    } catch {
+      continue;
+    }
+  }
+  return false;
 }
 
 function injectTaskSection(existing: string, section: string): string {

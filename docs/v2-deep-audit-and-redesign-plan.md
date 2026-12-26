@@ -164,7 +164,7 @@ flowchart TD
   - [x] Fixed `quickFix.ts`: matched strictly by finding ID when `diag.code` is present (exact/prefix fallback only when absent), ordered/preferred `Revert` on `read_only` / `outside_max_modify` errors, and removed unconditional `Open Dashboard`.
   - [x] Updated `BaselineContentProvider` to honor validated hex `?tree=` query param, expose `onDidChange` / `refresh()` / `dispose()`, and distinguish missing blobs from real Git errors.
   - [x] Refactored `scopeHelpers.ts` onto comment-preserving `yaml.parseDocument()`, kept `originalBaselineTreeHash`/`originalBaselineRef` strictly immutable (recording `amendedPolicyTreeHash`/`amendedPolicyRef`/`amendments` on `ContractSession` and honoring them in `policyTreeHash()`/`ensurePolicyBaselineRef()`/`releaseSessionBaselineRefs()`), serialized edits through a single `withRepoLock()` helper (`mutateContractFile()`), and fixed glob-vs-pattern overlap probing (`patternCoversTarget()`).
-  - [ ] *(Queued in PR 4)* Add modal overwrite/confirm dialogs to `generateArchitectureDiagramPrompt`, `applyPresetTemplate`, `onRevertFile`, `revertHunk`, `restoreSymbol`, and `stopContract` (with a user preference for quick revert if desired).
+  - [x] Added modal overwrite/confirm dialogs (`confirmDestructiveAction()` honoring `intentContract.confirmDestructiveActions`, default `true`) to `generateArchitectureDiagramPrompt`, `applyPresetTemplate`, `onRevertFile`, `revertHunk`, `restoreSymbol`, and `stopContract`.
 
 ### 6.5 Agent Hooks, Auto-Update Resilience & Chat/LM Manifest
 - **Problems Verified:**
@@ -174,11 +174,11 @@ flowchart TD
   - `src/ui/chatIntegration.ts:52, 78, 90, 101` + `package.json`: registers `@intent` and 4 LM tools without declaring `contributes.chatParticipants` / `contributes.languageModelTools` (silently swallowed in `catch {}`); `intent_revert_out_of_scope` mutates files with no confirmation/dry-run.
   - `package.json:383`: `contributes.jsonValidation` on `.intent/*.yaml` / `.yml` is a no-op in VS Code.
 - **Tasks:**
-  - [ ] Fix Claude Code `PreToolUse` hook to parse JSON from stdin (`tool_input.file_path`), support Electron fallback, and emit documented exit code / JSON decision.
-  - [ ] Route Git hooks and `PreToolUse` through a version-independent global launcher (e.g., `~/.intent-contract/bin/` or `globalStorageUri` symlink/shim) sorted by semver — surviving extension auto-updates cleanly.
-  - [ ] Declare `contributes.chatParticipants` and `contributes.languageModelTools` properly (keeping runtime version guard for VS Code 1.85–1.9x compatibility) and add dry-run / confirmation gating on `intent_revert_out_of_scope`.
-  - [ ] Add Codex/OpenCode opt-in hot-sync targets in `agentSync.ts` and only advertise MCP tool calls when MCP config is detected.
-  - [ ] Replace ineffective `jsonValidation` for YAML with Red Hat YAML `yamlValidation` recommendation/contribution + Phase 9 native YAML LSP.
+  - [x] Fixed Claude Code `PreToolUse` hook to parse JSON from stdin (`tool_input.file_path`, fallback `TOOL_INPUT_FILE_PATH`), include `ELECTRON_RUN_AS_NODE=1` fallback, exit `2` on block, and upsert idempotently.
+  - [x] Routed Git hooks and `PreToolUse` through an unversioned stable launcher (`dist/cli-launcher.js`, shared `buildStableLauncherScript()`) sorted by `compareSemverDirNames()` (stable > prerelease, numeric core) so hooks survive extension auto-updates.
+  - [x] Declared `contributes.chatParticipants` (`anilkumar4.intent`) and `contributes.languageModelTools` (all 4 tools) in `package.json` (keeping runtime version guard for VS Code 1.85 compatibility) and gated `intent_revert_out_of_scope` behind default `dryRun: true` preview requiring `{ dryRun: false, confirm: true }` to mutate.
+  - [x] Added `AGENTS.md` (with do-not-synthesize guard) and `.opencode/rules/intent-contract.md` hot-sync targets in `agentSync.ts`, and made `renderTaskPromptSection()` MCP-aware (`hasAnyMcpConfig()`), strictly accepting either variant in `isPureAgentSyncChange()`.
+  - [x] Replaced ineffective `contributes.jsonValidation` for `.intent/*.yaml`/`.yml` with `contributes.yamlValidation` (Red Hat YAML compatibility; native YAML LSP remains queued in Phase 9).
 
 ---
 

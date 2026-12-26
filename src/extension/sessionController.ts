@@ -28,7 +28,7 @@ import { ContractStatusBar } from "../ui/statusBar";
 import type { StatusMenuContext } from "../ui/statusMenu";
 import { FindingsTreeProvider } from "../ui/treeView";
 import { VisualContractBuilderPanel } from "../ui/visualBuilder";
-import { errorMessage, isIgnoredPath, loadContractFromBaseline, openVibeCodingGuide, workspaceRepositoryRoot } from "./helpers";
+import { confirmDestructiveAction, errorMessage, isIgnoredPath, loadContractFromBaseline, openVibeCodingGuide, workspaceRepositoryRoot } from "./helpers";
 
 export class ExtensionController implements vscode.Disposable {
   readonly output: vscode.OutputChannel;
@@ -278,6 +278,12 @@ export class ExtensionController implements vscode.Disposable {
       this.statusBar.update(undefined, []);
       return;
     }
+    const label = this.contract?.name ?? this.session.activeContract;
+    const confirmed = await confirmDestructiveAction(
+      `Stop the active Intent Contract session "${label}"? This releases the current baseline snapshot.`,
+      "Stop Session"
+    );
+    if (!confirmed) return;
     const activeRoot = this.root;
     await this.engine.stopSession(activeRoot);
     await clearActiveContractFromAgents(activeRoot);

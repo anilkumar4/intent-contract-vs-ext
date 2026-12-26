@@ -240,6 +240,11 @@
     "configuration": {
       "title": "Intent Contract",
       "properties": {
+        "intentContract.confirmDestructiveActions": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show a modal confirmation dialog before stopping sessions, overwriting generated files, or reverting hunks/symbols/files."
+        },
         "intentContract.debounce": {
           "type": "number",
           "default": 300,
@@ -380,7 +385,7 @@
         "path": "./snippets/intent-contract.code-snippets"
       }
     ],
-    "jsonValidation": [
+    "yamlValidation": [
       {
         "fileMatch": ".intent/*.yaml",
         "url": "./schemas/intent-contract.schema.json"
@@ -388,6 +393,50 @@
       {
         "fileMatch": ".intent/*.yml",
         "url": "./schemas/intent-contract.schema.json"
+      }
+    ],
+    "chatParticipants": [
+      {
+        "id": "anilkumar4.intent",
+        "name": "intent",
+        "description": "Inspect Intent Contract scope, run checks, audit architecture, and generate remediation prompts.",
+        "commands": [
+          { "name": "status", "description": "Show active contract session status" },
+          { "name": "scope", "description": "List allowed modify and read-only scope globs" },
+          { "name": "check", "description": "Run strict contract verification" },
+          { "name": "explain", "description": "Explain current findings" },
+          { "name": "prompt", "description": "Generate corrective prompt for AI agents" },
+          { "name": "audit", "description": "Run full-repo architecture audit" }
+        ]
+      }
+    ],
+    "languageModelTools": [
+      {
+        "name": "intent_get_active_contract",
+        "displayName": "Get Active Intent Contract",
+        "modelDescription": "Returns the active Intent Contract name, intent, scope, and forbid rules."
+      },
+      {
+        "name": "intent_verify_contract",
+        "displayName": "Verify Intent Contract",
+        "modelDescription": "Runs strict verification against the locked Intent Contract baseline and returns findings."
+      },
+      {
+        "name": "intent_get_remediation",
+        "displayName": "Get Intent Contract Remediation",
+        "modelDescription": "Returns structured remediation instructions for active Intent Contract findings."
+      },
+      {
+        "name": "intent_revert_out_of_scope",
+        "displayName": "Preview or Revert Out-of-Scope Files",
+        "modelDescription": "Previews out-of-scope file reverts by default (dryRun: true). Pass dryRun: false and confirm: true only with explicit user approval.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "dryRun": { "type": "boolean" },
+            "confirm": { "type": "boolean" }
+          }
+        }
       }
     ],
     "walkthroughs": [

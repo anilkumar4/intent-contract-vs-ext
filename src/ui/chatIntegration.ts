@@ -76,12 +76,22 @@ export function registerChatAndLmIntegration(
         }
       }],
       ["intent_revert_out_of_scope", {
-        invoke: async () => {
+        invoke: async (options) => {
           const root = getRoot();
           if (!root) return makeToolResult("No repository open.");
+          const input = options.input ?? {};
+          const confirmed = input.dryRun === false && input.confirm === true;
+          if (!confirmed) {
+            const preview = await engine.previewRevertOutOfScope(root);
+            return makeToolResult(JSON.stringify({
+              dryRun: true,
+              message: "Pass { dryRun: false, confirm: true } to apply these reverts.",
+              ...preview
+            }, null, 2));
+          }
           const res = await engine.revertOutOfScope(root);
           await onRecheck();
-          return makeToolResult(JSON.stringify(res, null, 2));
+          return makeToolResult(JSON.stringify({ dryRun: false, ...res }, null, 2));
         }
       }]
     ];

@@ -41,13 +41,16 @@ export async function configureAgentIntegrations(
       await writeRuleFile(path.join(root, ".opencode", "rules", "intent-contract.md"), agentRule);
       configured.push("OpenCode");
     } else if (integration === "preedit") {
-      await installPreEditAdvisoryHook(root, path.join(extensionPath, "dist", "cli.js"));
+      const cliEntry = resolveStableCliPath(extensionPath);
+      await installPreEditAdvisoryHook(root, cliEntry);
       configured.push("Claude Code PreToolUse advisory hook");
     } else if (integration === "precommit") {
-      await installPreCommitHook(root, path.join(extensionPath, "dist", "cli.js"));
+      const cliEntry = resolveStableCliPath(extensionPath);
+      await installPreCommitHook(root, cliEntry);
       configured.push("Git pre-commit hook");
     } else if (integration === "prepush") {
-      await installPrePushHook(root, path.join(extensionPath, "dist", "cli.js"));
+      const cliEntry = resolveStableCliPath(extensionPath);
+      await installPrePushHook(root, cliEntry);
       configured.push("Git pre-push hook (blocks git push on contract violations)");
     }
   }
@@ -126,13 +129,27 @@ export async function installPreEditAdvisoryHook(root: string, cliPath: string):
   }
   const hooks = isRecord(settings.hooks) ? { ...settings.hooks } : {};
   const existingPre = Array.isArray(hooks.PreToolUse) ? [...hooks.PreToolUse] : [];
-  const commandStr = `node ${shellQuote(cliPath)} check-path "$TOOL_INPUT_FILE_PATH"`;
-  const alreadyPresent = existingPre.some((entry) => JSON.stringify(entry).includes("check-path"));
-  if (!alreadyPresent) {
-    existingPre.push({
-      matcher: "Edit|Write|MultiEdit",
-      hooks: [{ type: "command", command: commandStr }]
-    });
+  const nodeExec = process.execPath ? shellQuote(process.execPath) : "node";
+  // Claude Code passes hook payload JSON on stdin (tool_input.file_path); exit 2 signals a blocking PreToolUse advisory.
+  const extractScript = "let d='';process.stdin.on('data',c=>d+=c);process.stdin.on('end',()=>{try{const j=JSON.parse(d);const p=(j&&j.tool_input&&j.tool_input.file_path)||process.env.TOOL_INPUT_FILE_PATH||'';process.stdout.write(String(p));}catch{process.stdout.write(process.env.TOOL_INPUT_FILE_PATH||'');}});";
+  const commandStr = [
+    "sh -c '",
+    "NODE_BIN=\"node\"; ",
+    "if ! command -v \"$NODE_BIN\" >/dev/null 2>&1; then NODE_BIN=" + nodeExec.replace(/'/g, "'\\''") + "; export ELECTRON_RUN_AS_NODE=1; fi; ",
+    "FILE_PATH=$(printf \"%s\" \"$(cat)\" | \"$NODE_BIN\" -e " + shellQuote(extractScript).replace(/'/g, "'\\''") + "); ",
+    "if [ -n \"$FILE_PATH\" ] && [ -f .intent/.state.json ]; then ",
+    "\"$NODE_BIN\" " + shellQuote(cliPath).replace(/'/g, "'\\''") + " check-path \"$FILE_PATH\"; ",
+    "rc=$?; if [ \"$rc\" -eq 1 ]; then exit 2; fi; exit \"$rc\"; fi'"
+  ].join("");
+  const idx = existingPre.findIndex((entry) => JSON.stringify(entry).includes("check-path"));
+  const hookEntry = {
+    matcher: "Edit|Write|MultiEdit",
+    hooks: [{ type: "command", command: commandStr }]
+  };
+  if (idx >= 0) {
+    existingPre[idx] = hookEntry;
+  } else {
+    existingPre.push(hookEntry);
   }
   hooks.PreToolUse = existingPre;
   settings.hooks = hooks;
@@ -233,6 +250,45 @@ export function serverConfig(extensionPath: string, workspace: string): Record<s
   };
 }
 
+export function resolveStableCliPath(extensionPath: string): string {
+  const unversionedPath = extensionPath.replace(/-\d+\.\d+\.\d+.*$/, "");
+  return ensureStableCliLauncher(unversionedPath, extensionPath);
+}
+
+export function compareSemverDirNames(a: string, b: string): number {
+  const parseVer = (name: string): { core: number[]; pre: string | undefined } => {
+    const match = /-(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?/.exec(name);
+    if (!match) return { core: [0, 0, 0], pre: undefined };
+    return { core: [Number(match[1]), Number(match[2]), Number(match[3])], pre: match[4] };
+  };
+  const va = parseVer(a);
+  const vb = parseVer(b);
+  for (let i = 0; i < 3; i += 1) {
+    if (va.core[i] !== vb.core[i]) return vb.core[i] - va.core[i];
+  }
+  // Stable release ranks higher than prerelease of the same core version.
+  if (!va.pre && vb.pre) return -1;
+  if (va.pre && !vb.pre) return 1;
+  if (va.pre && vb.pre) return vb.pre.localeCompare(va.pre, undefined, { numeric: true });
+  return b.localeCompare(a);
+}
+
+export function ensureStableCliLauncher(unversionedPath: string, extensionPath: string): string {
+  const launcherPath = path.join(unversionedPath, "dist", "cli-launcher.js");
+  const directCli = path.join(extensionPath, "dist", "cli.js");
+  if (unversionedPath === extensionPath) {
+    return directCli;
+  }
+  try {
+    fsSync.mkdirSync(path.join(unversionedPath, "dist"), { recursive: true });
+    const launcherScript = buildStableLauncherScript(extensionPath, "cli.js", "runCli");
+    fsSync.writeFileSync(launcherPath, launcherScript, "utf8");
+    return launcherPath;
+  } catch {
+    return fsSync.existsSync(launcherPath) ? launcherPath : directCli;
+  }
+}
+
 export function ensureStableMcpLauncher(unversionedPath: string, extensionPath: string): string {
   const serverPath = path.join(unversionedPath, "dist", "mcp-server.js");
   if (unversionedPath === extensionPath) {
@@ -240,71 +296,85 @@ export function ensureStableMcpLauncher(unversionedPath: string, extensionPath: 
   }
   try {
     fsSync.mkdirSync(path.join(unversionedPath, "dist"), { recursive: true });
-    const launcherScript = [
-      "#!/usr/bin/env node",
-      "// Generated by Intent Contract - stable launcher that survives extension updates",
-      "\"use strict\";",
-      "const fs = require(\"node:fs\");",
-      "const path = require(\"node:path\");",
-      "",
-      "function resolveServer() {",
-      "  const extensionBase = path.dirname(__dirname);",
-      "  const extensionsDir = path.dirname(extensionBase);",
-      "  const baseName = path.basename(extensionBase);",
-      "  try {",
-      "    const entries = fs.readdirSync(extensionsDir, { withFileTypes: true });",
-      "    const candidates = [];",
-      "    for (const entry of entries) {",
-      "      if (entry.isDirectory() && entry.name.startsWith(baseName + \"-\")) {",
-      "        const candidate = path.join(extensionsDir, entry.name, \"dist\", \"mcp-server.js\");",
-      "        if (fs.existsSync(candidate) && candidate !== __filename) {",
-      "          candidates.push({ name: entry.name, path: candidate });",
-      "        }",
-      "      }",
-      "    }",
-      "    candidates.sort((a, b) => b.name.localeCompare(a.name, undefined, { numeric: true }));",
-      "    if (candidates.length > 0) return candidates[0].path;",
-      "  } catch {}",
-      `  const fallback = ${JSON.stringify(path.join(extensionPath, "dist", "mcp-server.js"))};`,
-      "  if (fs.existsSync(fallback)) return fallback;",
-      "  return null;",
-      "}",
-      "",
-      "const target = resolveServer();",
-      "if (target) {",
-      "  try {",
-      "    const mod = require(target);",
-      "    if (typeof mod.runMcpServer === \"function\") {",
-      "      const ws = typeof mod.workspaceArgument === \"function\" ? mod.workspaceArgument(process.argv.slice(2)) : undefined;",
-      "      void mod.runMcpServer(ws).catch((err) => {",
-      "        process.stderr.write(\"[Intent Contract MCP Launcher] \" + (err ? err.message : String(err)) + \"\\n\");",
-      "        process.exit(1);",
-      "      });",
-      "    } else {",
-      "      const cp = require(\"node:child_process\");",
-      "      const child = cp.spawn(process.execPath, [target, ...process.argv.slice(2)], { stdio: \"inherit\", env: process.env });",
-      "      child.on(\"exit\", (code, signal) => {",
-      "        process.exit(code ?? (signal ? 1 : 0));",
-      "      });",
-      "    }",
-      "  } catch {",
-      "    const cp = require(\"node:child_process\");",
-      "    const child = cp.spawn(process.execPath, [target, ...process.argv.slice(2)], { stdio: \"inherit\", env: process.env });",
-      "    child.on(\"exit\", (code, signal) => {",
-      "      process.exit(code ?? (signal ? 1 : 0));",
-      "    });",
-      "  }",
-      "} else {",
-      "  console.error(\"[Intent Contract MCP Launcher] Could not locate installed mcp-server.js\");",
-      "  process.exit(1);",
-      "}"
-    ].join("\n") + "\n";
+    const launcherScript = buildStableLauncherScript(extensionPath, "mcp-server.js", "runMcpServer");
     fsSync.writeFileSync(serverPath, launcherScript, "utf8");
     return serverPath;
   } catch {
     const fallback = path.join(extensionPath, "dist", "mcp-server.js");
     return fsSync.existsSync(serverPath) ? serverPath : fallback;
   }
+}
+
+function buildStableLauncherScript(extensionPath: string, entryFile: "mcp-server.js" | "cli.js", exportedFn: "runMcpServer" | "runCli"): string {
+  const fallbackTarget = JSON.stringify(path.join(extensionPath, "dist", entryFile));
+  const invokeBlock = exportedFn === "runMcpServer"
+    ? [
+      "    if (typeof mod.runMcpServer === \"function\") {",
+      "      const ws = typeof mod.workspaceArgument === \"function\" ? mod.workspaceArgument(process.argv.slice(2)) : undefined;",
+      "      void mod.runMcpServer(ws).catch((err) => {",
+      "        process.stderr.write(\"[Intent Contract MCP Launcher] \" + (err ? err.message : String(err)) + \"\\n\");",
+      "        process.exit(1);",
+      "      });",
+      "      return;",
+      "    }"
+    ].join("\n")
+    : [
+      "    if (typeof mod.runCli === \"function\") {",
+      "      void mod.runCli(process.argv.slice(2)).then((code) => {",
+      "        process.exitCode = code;",
+      "      }).catch((err) => {",
+      "        process.stderr.write(\"intent-contract: \" + (err ? err.message : String(err)) + \"\\n\");",
+      "        process.exitCode = 2;",
+      "      });",
+      "      return;",
+      "    }"
+    ].join("\n");
+
+  return [
+    "#!/usr/bin/env node",
+    "// Generated by Intent Contract - stable launcher that survives extension updates",
+    "\"use strict\";",
+    "const fs = require(\"node:fs\");",
+    "const path = require(\"node:path\");",
+    "function cmpSemver(a, b) {",
+    "  const parse = (n) => { const m = /-(\\d+)\\.(\\d+)\\.(\\d+)(?:-([0-9A-Za-z.-]+))?/.exec(n); return m ? { c: [+m[1], +m[2], +m[3]], p: m[4] } : { c: [0,0,0] }; };",
+    "  const va = parse(a), vb = parse(b);",
+    "  for (let i = 0; i < 3; i++) if (va.c[i] !== vb.c[i]) return vb.c[i] - va.c[i];",
+    "  if (!va.p && vb.p) return -1; if (va.p && !vb.p) return 1;",
+    "  return va.p && vb.p ? vb.p.localeCompare(va.p, undefined, { numeric: true }) : b.localeCompare(a);",
+    "}",
+    "function resolveTarget() {",
+    "  const extensionBase = path.dirname(__dirname);",
+    "  const extensionsDir = path.dirname(extensionBase);",
+    "  const baseName = path.basename(extensionBase);",
+    "  try {",
+    "    const entries = fs.readdirSync(extensionsDir, { withFileTypes: true });",
+    "    const candidates = [];",
+    "    for (const entry of entries) {",
+    `      if (entry.isDirectory() && entry.name.startsWith(baseName + "-")) {`,
+    `        const candidate = path.join(extensionsDir, entry.name, "dist", ${JSON.stringify(entryFile)});`,
+    "        if (fs.existsSync(candidate) && candidate !== __filename) candidates.push({ name: entry.name, path: candidate });",
+    "      }",
+    "    }",
+    "    candidates.sort((a, b) => cmpSemver(a.name, b.name));",
+    "    if (candidates.length > 0) return candidates[0].path;",
+    "  } catch {}",
+    `  const fallback = ${fallbackTarget};`,
+    "  return fs.existsSync(fallback) ? fallback : null;",
+    "}",
+    "function main() {",
+    "  const target = resolveTarget();",
+    `  if (!target) { console.error("[Intent Contract Launcher] Could not locate installed ${entryFile}"); process.exit(1); }`,
+    "  try {",
+    "    const mod = require(target);",
+    invokeBlock,
+    "  } catch {}",
+    "  const cp = require(\"node:child_process\");",
+    "  const child = cp.spawn(process.execPath, [target, ...process.argv.slice(2)], { stdio: \"inherit\", env: process.env });",
+    "  child.on(\"exit\", (code, signal) => process.exit(code ?? (signal ? 1 : 0)));",
+    "}",
+    "main();"
+  ].join("\n") + "\n";
 }
 
 function upsertHookBlock(source: string, block: string): string {
