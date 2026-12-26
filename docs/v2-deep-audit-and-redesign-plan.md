@@ -318,17 +318,17 @@ flowchart TD
 
 ---
 
-## 8. File Decomposition Plan (Top 5 Oversized Modules)
+## 8. File Decomposition Plan (Top 5 Oversized Modules) — Complete
 
-| Current File | Lines | Target Decomposition |
-| --- | ---: | --- |
-| `src/detectors/testWeakening.ts` | `1,130` | `testWeakening/{index,files,matchers,tolerances,disabled,multiLang,tokenizer}.ts` |
-| `src/ui/visualBuilder.ts` | `1,041` | `visualBuilder/{panel,html,clientScript,symbolExtractor}.ts` + shared `src/ui/webview/` kit |
-| `src/detectors/architectureDrift.ts` | `933` | `architectureDrift/{index,imports,resolvers,evaluators,renderer}.ts` backed by `graphIndex.ts` |
-| `src/ui/architectureInspector.ts` | `799` | `architectureInspector/{panel,payload,html,clientScript}.ts` + shared `src/ui/webview/` kit |
-| `src/runtime/contracts.ts` | `738` | `runtime/{lock,lifecycle,verify,revert,audit,checkPath}.ts` |
+All 5 oversized modules have been decomposed into focused sub-modules (≤ 308 lines each), with the original file paths retained as thin re-export facades for 100% import compatibility:
 
-*(Each target module stays focused, testable, and ≤ ~250–300 lines.)*
+| Original File | Before | Decomposed Directory | Largest Sub-Module | Status |
+| --- | ---: | --- | ---: | --- |
+| `src/detectors/testWeakening.ts` | `1,169` | `src/detectors/testWeakening/{index,types,files,assertions,matchers,disabled,multiLang,tokenizer}.ts` | `295` lines | [x] Done |
+| `src/detectors/architectureDrift.ts` | `1,100` | `src/detectors/architectureDrift/{index,types,imports,resolvers,evaluators,renderer}.ts` | `308` lines | [x] Done |
+| `src/ui/visualBuilder.ts` | `1,041` | `src/ui/visualBuilder/{index,panel,html,clientScript,symbolExtractor}.ts` | `260` lines | [x] Done |
+| `src/runtime/contracts.ts` | `853` | `src/runtime/contracts/{index,types,lock,lifecycle,verify,revert,audit,checkPath}.ts` | `209` lines | [x] Done |
+| `src/ui/architectureInspector.ts` | `799` | `src/ui/architectureInspector/{index,panel,payload,html,clientScript}.ts` | `294` lines | [x] Done |
 
 ---
 

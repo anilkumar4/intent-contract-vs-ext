@@ -236,7 +236,7 @@ describe("Defects Regression Suite (D1, D8, D11, D16)", () => {
 
   it("D19 & D12: Visual Builder overwrite prompt passes only Overwrite without duplicate Cancel", async () => {
     const builderSource = await fs.readFile(
-      path.resolve(__dirname, "../../src/ui/visualBuilder.ts"),
+      path.resolve(__dirname, "../../src/ui/visualBuilder/panel.ts"),
       "utf8"
     );
 
