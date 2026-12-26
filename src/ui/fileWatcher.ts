@@ -10,7 +10,14 @@ const DEFAULT_EXCLUDED_DIRS = new Set([
   "out",
   "build",
   "coverage",
-  ".vscode-test"
+  ".vscode-test",
+  ".venv",
+  "target",
+  ".next",
+  "vendor",
+  "__pycache__",
+  "bin",
+  "obj"
 ]);
 
 export interface ScopedWatcherOptions {
@@ -34,7 +41,8 @@ export function createScopedWorkspaceWatcher(options: ScopedWatcherOptions): vsc
     if (dirWatchers.has(key) || isExcludedTopLevel(folder, entryName)) return;
     const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(folder, `${entryName}/**/*`));
     const fire = (uri: vscode.Uri): void => {
-      if (!options.isIgnored(uri)) options.onEvent();
+      if (isExcludedNestedPath(folder, uri) || options.isIgnored(uri)) return;
+      options.onEvent();
     };
     const composite = vscode.Disposable.from(
       watcher,
@@ -109,6 +117,12 @@ export function createScopedWorkspaceWatcher(options: ScopedWatcherOptions): vsc
       for (const folderPath of [...folderWatchers.keys()]) detachFolder(folderPath);
     }
   };
+}
+
+export function isExcludedNestedPath(folder: vscode.WorkspaceFolder, uri: vscode.Uri): boolean {
+  const rel = path.relative(folder.uri.fsPath, uri.fsPath).replace(/\\/g, "/");
+  if (!rel || rel === ".." || rel.startsWith("../")) return false;
+  return rel.split("/").some((segment) => DEFAULT_EXCLUDED_DIRS.has(segment));
 }
 
 export function isExcludedTopLevel(folder: vscode.WorkspaceFolder, name: string): boolean {

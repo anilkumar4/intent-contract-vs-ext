@@ -22,11 +22,26 @@ export type SessionChangeListener = (repoRoot: string | undefined, state: RepoSe
 
 export class SessionManager {
   private readonly states = new Map<string, RepoSessionState>();
+  private readonly epochs = new Map<string, number>();
   private readonly listeners = new Set<SessionChangeListener>();
   private activeRoot: string | undefined;
 
   public normalizeKey(repoRoot: string): string {
-    return path.resolve(repoRoot).replace(/\\/g, "/").toLowerCase();
+    const resolved = path.resolve(repoRoot).replace(/\\/g, "/");
+    return process.platform === "win32" || process.platform === "darwin"
+      ? resolved.toLowerCase()
+      : resolved;
+  }
+
+  public getEpoch(repoRoot: string): number {
+    return this.epochs.get(this.normalizeKey(repoRoot)) ?? 0;
+  }
+
+  public bumpEpoch(repoRoot: string): number {
+    const key = this.normalizeKey(repoRoot);
+    const next = (this.epochs.get(key) ?? 0) + 1;
+    this.epochs.set(key, next);
+    return next;
   }
 
   public getActiveRoot(): string | undefined {
@@ -78,6 +93,7 @@ export class SessionManager {
 
   public clear(repoRoot: string): void {
     const resolved = path.resolve(repoRoot);
+    this.bumpEpoch(resolved);
     const state = this.getOrCreate(resolved);
     state.session = undefined;
     state.contract = undefined;
@@ -99,8 +115,12 @@ export class SessionManager {
 
   private emit(repoRoot: string | undefined): void {
     const state = repoRoot ? this.get(repoRoot) : undefined;
-    for (const listener of this.listeners) {
-      listener(repoRoot, state);
+    for (const listener of [...this.listeners]) {
+      try {
+        listener(repoRoot, state);
+      } catch {
+        // Isolate failing listeners so remaining subscribers always receive updates.
+      }
     }
   }
 }

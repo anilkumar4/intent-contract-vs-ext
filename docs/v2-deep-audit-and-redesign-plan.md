@@ -189,17 +189,17 @@ flowchart TD
 **Objective:** Make the core engine rock-solid across Git worktrees, submodules, Linux case-sensitive filesystems, Windows 32 KB argv limits, `DIRC` v4 / SHA-256 repos, and concurrent multi-root workloads.
 
 - **Tasks:**
-  - [ ] **Worktree & submodule lock resolution (`src/runtime/contracts.ts:284-286`):** Resolve lock path via `git rev-parse --git-dir` (session lock) and `--git-common-dir` (shared metadata); eliminate stale-lock TOCTOU race using atomic lock-token validation instead of raw `unlink`.
-  - [ ] **Concurrency & lifecycle hardening (`src/core/engine.ts`, `src/core/sessionManager.ts`):**
-    - Add per-repo async job mutex, `AbortSignal`, generation/epoch guard (so an in-flight `check()` cannot resurrect state after `stopSession()`), and `lastCheckedTree === currentTree` short-circuit.
-    - Preserve path casing on case-sensitive POSIX filesystems in `SessionManager.normalizeKey()` (lowercase only on `win32`/`darwin` or compare `fs.realpath`).
-    - Isolate listener exceptions in `SessionManager.emit()`.
-  - [ ] **Snapshot & `DIRC` v4 / SHA-256 safety (`src/git/snapshot.ts`, `src/git/indexReader.ts`):**
-    - In `fast` mode, **automatically fall back to `strict`** when `parseGitIndex()` returns `undefined` (DIRC v4, `feature.manyFiles=true`, SHA-256, corrupt header).
-    - Key `indexPathCache` by normalized realpath with invalidation when `.git` changes.
-    - Exclude `.venv`, `target/`, `build/`, `out/`, `.next/`, `vendor/`, `__pycache__/`, `bin/`, `obj/`, `coverage/` in both `snapshot.ts` and `fileWatcher.ts` (including nested `packages/*/node_modules`).
-    - Replace argv spread `...ignoredFiles` with `git add -f --pathspec-from-file=- --pathspec-file-nul` (eliminating Windows `ENAMETOOLONG` 32 KB failures).
-    - Replace substring `.includes("secret") || .includes("token")` in `shouldTrackIgnoredFile()` with segment/glob matching (stop pulling `tokenizer.ts` into snapshots!).
+  - [x] **Worktree & submodule lock resolution (`src/runtime/contracts.ts`):** Added `resolveGitDir()` (handles `.git` file `gitdir:` + `git rev-parse` fallback) and `resolveGitCommonDir()`; upgraded `withRepoLock()` with random 24-hex lock tokens, token-verified release, and `.reclaim`-guarded stale-lock reclamation (eliminating TOCTOU unlink races).
+  - [x] **Concurrency & lifecycle hardening (`src/core/engine.ts`, `src/core/sessionManager.ts`):**
+    - Added per-repo async job mutex (`runSerialized()`), `AbortSignal` support, generation/epoch guard (`getEpoch()`/`bumpEpoch()`), and optional `reuseIfTreeMatches` short-circuit.
+    - Preserved path casing on case-sensitive POSIX filesystems in `SessionManager.normalizeKey()` (lowercasing only on `win32`/`darwin`).
+    - Isolated listener exceptions inside `SessionManager.emit()`.
+  - [x] **Snapshot & `DIRC` v4 / SHA-256 safety (`src/git/snapshot.ts`, `src/git/indexReader.ts`, `src/ui/fileWatcher.ts`):**
+    - Automatically fell back to `strict` (`clearIndexStatCache()`) in `fast` mode whenever `parseGitIndex()` returns `undefined` (DIRC v4, `feature.manyFiles=true`, SHA-256, corrupt header) or selective invalidation fails.
+    - Keyed `indexPathCache` by normalized realpath + `.git` entry signature (`isDirectory/size/mtimeMs/ino`) so `.git` changes invalidate cache automatically.
+    - Excluded `.venv`, `target/`, `build/`, `out/`, `.next/`, `vendor/`, `__pycache__/`, `bin/`, `obj/`, and `coverage/` across both `snapshot.ts` (including nested `:(exclude,glob)**/<dir>`) and `fileWatcher.ts` (`isExcludedNestedPath()`).
+    - Replaced argv spread `...ignoredFiles` with `git add -f --pathspec-from-file=- --pathspec-file-nul` (eliminating Windows `ENAMETOOLONG` 32 KB failures).
+    - Replaced substring `.includes("secret") || .includes("token")` in `shouldTrackIgnoredFile()` with segment/basename boundary matching (`src/auth/tokenizer.ts` and `src/parser/tokens.ts` no longer pulled into snapshots).
   - [ ] **Eliminate full-repo temp checkouts (`src/runtime/contracts.ts:99, 140, 163, 202`):**
     - Support blob-virtualized checking on `--index` / `--revision` instead of `materializeTree()` checking out 10,000+ files to OS temp on every pre-commit/pre-push hook.
     - Make `--base`/`--index`/`--revision` strictly side-effect-free (no `.intent/.violations.md` write, no stopping unrelated dead sessions).

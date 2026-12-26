@@ -20,14 +20,54 @@ export interface BaselineSnapshot {
   baselineRef: string;
 }
 
-const indexPathCache = new Map<string, string>();
+export const EXCLUDED_IGNORED_DIRS = new Set([
+  ".git",
+  "node_modules",
+  ".vscode-test",
+  "dist",
+  "out",
+  "build",
+  "coverage",
+  ".venv",
+  "target",
+  ".next",
+  "vendor",
+  "__pycache__",
+  "bin",
+  "obj"
+]);
+
+const indexPathCache = new Map<string, { indexPath: string; gitEntrySig: string }>();
+
+async function readGitEntrySignature(root: string): Promise<string> {
+  try {
+    const stat = await fs.stat(path.join(root, ".git"));
+    return `${stat.isDirectory() ? "d" : "f"}:${stat.size}:${stat.mtimeMs}:${stat.ino}`;
+  } catch {
+    return "missing";
+  }
+}
 
 async function getIndexPath(root: string): Promise<string> {
-  const cached = indexPathCache.get(root);
-  if (cached) return cached;
-  const resolved = (await retryGitText(root, ["rev-parse", "--path-format=absolute", "--git-path", "index"])).trim();
-  indexPathCache.set(root, resolved);
+  const realRoot = await fs.realpath(root).catch(() => path.resolve(root));
+  const key = process.platform === "win32" || process.platform === "darwin"
+    ? realRoot.replace(/\\/g, "/").toLowerCase()
+    : realRoot.replace(/\\/g, "/");
+  const sig = await readGitEntrySignature(realRoot);
+  const cached = indexPathCache.get(key);
+  if (cached && cached.gitEntrySig === sig) return cached.indexPath;
+  const resolved = (await retryGitText(realRoot, ["rev-parse", "--path-format=absolute", "--git-path", "index"])).trim();
+  indexPathCache.set(key, { indexPath: resolved, gitEntrySig: sig });
   return resolved;
+}
+
+async function clearIndexStatCache(root: string, env: Record<string, string>): Promise<void> {
+  try {
+    const indexTree = (await retryGitText(root, ["write-tree"], env)).trim();
+    await retryGitText(root, ["read-tree", indexTree], env);
+  } catch {
+    await retryGitText(root, ["read-tree", "--empty"], env);
+  }
 }
 
 async function safeRemoveTempDir(dir: string): Promise<void> {
@@ -88,52 +128,46 @@ export async function createWorkingTreeSnapshot(
         try {
           const indexBuffer = await fs.readFile(temporaryIndexPath);
           const parsedIndex = parseGitIndex(indexBuffer);
-          if (parsedIndex) {
+          if (!parsedIndex) {
+            // DIRC v4, feature.manyFiles=true, SHA-256, or corrupt index: fall back safely to strict stat-cache clearing.
+            await clearIndexStatCache(root, env);
+          } else {
             const racy = findRacyIndexEntries(parsedIndex, Number(indexStat.mtimeMs));
             if (racy.length > 0 && racy.length < parsedIndex.entries.length) {
               const payload = racy.map((entry) => `${entry.mode} ${entry.objectId}\t${entry.path}\0`).join("");
               await gitStdin(root, ["update-index", "-z", "--index-info"], payload, env);
             } else if (racy.length > 0 && racy.length === parsedIndex.entries.length) {
-              const indexTree = (await retryGitText(root, ["write-tree"], env)).trim();
-              await retryGitText(root, ["read-tree", indexTree], env);
+              await clearIndexStatCache(root, env);
             }
           }
         } catch {
-          // Keep aligned-mtime copied index if selective invalidation fails
+          await clearIndexStatCache(root, env);
         }
       } else {
         // Strict mode clears inherited stat-cache metadata (mtime/size) so same-timestamp,
         // same-length edits are never skipped by Git's racy-git check.
-        try {
-          const indexTree = (await retryGitText(root, ["write-tree"], env)).trim();
-          await retryGitText(root, ["read-tree", indexTree], env);
-        } catch {
-          await retryGitText(root, ["read-tree", "--empty"], env);
-        }
+        await clearIndexStatCache(root, env);
       }
     }
     await retryGitText(root, ["add", "-A", "--", "."], env);
 
     // Include ignored files covered by policy so changes to those paths remain visible.
     try {
+      const pathspecs = [...EXCLUDED_IGNORED_DIRS].flatMap((dir) => [
+        `:(exclude)${dir}`,
+        `:(exclude,glob)**/${dir}`,
+        `:(exclude,glob)**/${dir}/**`
+      ]);
       const ignoredRaw = await retryGitText(root, [
         "status", "--porcelain=v1", "-z", "-uall", "--ignored", "--",
-        ":(exclude)node_modules",
-        ":(exclude).vscode-test",
-        ":(exclude)dist",
-        ":(exclude).git"
+        ...pathspecs
       ]);
       const fields = ignoredRaw.split("\0");
       const ignoredFiles: string[] = [];
       for (const field of fields) {
         if (!field.startsWith("!! ")) continue;
         const repoFile = toRepoPath(field.slice(3));
-        if (
-          repoFile.startsWith(".git/") ||
-          repoFile.startsWith("node_modules/") ||
-          repoFile.startsWith(".vscode-test/") ||
-          repoFile.startsWith("dist/")
-        ) {
+        if (repoFile.split("/").some((segment) => EXCLUDED_IGNORED_DIRS.has(segment))) {
           continue;
         }
         if (shouldTrackIgnoredFile(repoFile, readOnlyPatterns)) {
@@ -141,7 +175,12 @@ export async function createWorkingTreeSnapshot(
         }
       }
       if (ignoredFiles.length > 0) {
-        await retryGitText(root, ["add", "-f", "--", ...ignoredFiles], env);
+        await gitStdin(
+          root,
+          ["add", "-f", "--pathspec-from-file=-", "--pathspec-file-nul"],
+          ignoredFiles.join("\0") + "\0",
+          env
+        );
       }
     } catch {
       // Continue even if ignored file status fails
@@ -257,12 +296,16 @@ export async function updateContractInBaseline(
   }));
 }
 
-function shouldTrackIgnoredFile(filePath: string, readOnlyPatterns: string[]): boolean {
+export function shouldTrackIgnoredFile(filePath: string, readOnlyPatterns: string[]): boolean {
   if (highRiskRule(filePath) !== undefined) return true;
   const normalized = filePath.replace(/\\/g, "/");
   if (matchesPatterns(normalized, readOnlyPatterns)) return true;
-  if (normalized.startsWith("secrets/") || normalized.includes("secret") || normalized.includes("token")) return true;
-  if (normalized.split("/").some((part) => part.startsWith(".env"))) return true;
+  const parts = normalized.split("/");
+  const basename = parts[parts.length - 1] ?? "";
+  if (parts.some((part) => part === "secrets" || part === ".secrets")) return true;
+  if (parts.some((part) => part.startsWith(".env"))) return true;
+  if (/^(?:secrets?|credentials?|id_rsa|id_ed25519|id_ecdsa|id_dsa)(?:[._-]|$)/i.test(basename)) return true;
+  if (/\.(?:pem|key|p12|pfx|jks|keystore)$/i.test(basename)) return true;
   return false;
 }
 
