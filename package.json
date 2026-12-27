@@ -588,6 +588,7 @@
     "typecheck": "tsc --noEmit",
     "compile": "npm run typecheck && node esbuild.mjs",
     "watch": "node esbuild.mjs --watch",
+    "pretest": "node esbuild.mjs",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:smoke": "npm run compile && node ./test/smoke/run.js",
