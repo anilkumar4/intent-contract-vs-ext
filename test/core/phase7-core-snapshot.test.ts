@@ -52,9 +52,9 @@ describe("Phase 7 PR 1 — Worktree Locks, Engine Concurrency & Snapshot Safety"
     await execFileAsync("git", ["commit", "-m", "init"], { cwd: mainRepo });
     await execFileAsync("git", ["worktree", "add", "-b", "feature", worktree], { cwd: mainRepo });
 
-    const wtGitDir = await resolveGitDir(worktree);
-    const wtCommonDir = await resolveGitCommonDir(worktree);
-    const mainGitDir = path.join(mainRepo, ".git");
+    const wtGitDir = await fs.realpath(await resolveGitDir(worktree));
+    const wtCommonDir = await fs.realpath(await resolveGitCommonDir(worktree));
+    const mainGitDir = await fs.realpath(path.join(mainRepo, ".git"));
     expect(path.resolve(wtGitDir).toLowerCase()).not.toBe(path.resolve(mainGitDir).toLowerCase());
     expect(path.resolve(wtCommonDir).toLowerCase()).toBe(path.resolve(mainGitDir).toLowerCase());
 
