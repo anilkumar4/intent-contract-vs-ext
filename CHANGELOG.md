@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [2.0.4] - 2026-12-27
+
+### Fixed
+- **Destructive Action Confirmation Setting (`revertFindingFile`, `revertOutOfScopeWithConfirm`)**:
+  - Updated `revertFindingFile()` in `src/ui/actions.ts` and `revertOutOfScopeWithConfirm()` in `src/extension/commands.ts` to respect `intentContract.confirmDestructiveActions: false` consistently alongside `revertHunk` and `restoreSymbol`.
+
+---
+
 ## [2.0.3] - 2026-12-27
 
 ### Fixed

@@ -53,12 +53,15 @@ export async function revertFindingFile(finding: Finding | undefined, context: A
     void vscode.window.showInformationMessage("No current file change is available to revert.");
     return;
   }
-  const confirm = await vscode.window.showWarningMessage(
-    `Restore ${change.file} to the captured baseline? This writes the baseline bytes to the working tree.`,
-    { modal: true },
-    "Restore File"
-  );
-  if (confirm !== "Restore File") return;
+  const shouldConfirm = vscode.workspace?.getConfiguration?.("intentContract")?.get<boolean>("confirmDestructiveActions", true) ?? true;
+  if (shouldConfirm) {
+    const confirm = await vscode.window.showWarningMessage(
+      `Restore ${change.file} to the captured baseline? This writes the baseline bytes to the working tree.`,
+      { modal: true },
+      "Restore File"
+    );
+    if (confirm !== "Restore File") return;
+  }
   await revertFileToBaseline(root, policyTreeHash(session), change);
   await context.refresh();
   void vscode.window.showInformationMessage(`Restored ${change.file} to the Intent Contract baseline.`);

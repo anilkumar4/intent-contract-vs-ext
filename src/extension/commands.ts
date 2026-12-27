@@ -43,12 +43,11 @@ export function registerExtensionCommands(context: vscode.ExtensionContext, cont
     const preservedNote = preview.skippedNonScopeFiles.length > 0
       ? `\n\nPreserved (not reverted): ${preview.skippedNonScopeFiles.length} in-scope file(s) with non-scope findings.`
       : "";
-    const confirm = await vscode.window.showWarningMessage(
+    const confirm = await confirmDestructiveAction(
       `Revert ${preview.scopeFiles.length} out-of-scope file(s) to baseline?\n\n${listed}${overflow}${preservedNote}`,
-      { modal: true },
       "Revert Files"
     );
-    if (confirm !== "Revert Files") return;
+    if (!confirm) return;
     const result = await controller.engine.revertOutOfScope(repoRoot, preview.scopeFiles);
     await controller.runCheck("strict");
     void vscode.window.showInformationMessage(`Reverted ${result.reverted.length} out-of-scope file(s) to baseline.`);
