@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [2.0.3] - 2026-12-27
+
+### Fixed
+- **Bundled TypeScript Compiler API Interop (`dist/*.js` / VSIX)**:
+  - Added `loadTypeScriptApi()` in `src/util/typescriptLoader.ts` to unwrap `(mod.default ?? mod)` when esbuild's CJS bundle loads externalized `./typescript.js` via dynamic `import("typescript")`.
+  - Fixed `TypeError: Cannot read properties of undefined (reading 'fileExists')` across `dist/cli.js`, `dist/mcp-server.js`, `dist/extension.js`, and the packaged VSIX whenever `architecture_drift`, `api_breaking_changes`, `tsAdapter`, or `restoreSymbol` runs.
+  - Added regression guard in `test/core/v2-alignment.test.ts` ensuring no raw `import("typescript")` bypasses `loadTypeScriptApi()`.
+- **Federated / Tiered `high_risk.secrets` Merging**:
+  - Updated `mergeHighRisk()` in `src/contract/merger/sections.ts` to monotonically preserve `high_risk.secrets: true` when merging upstream/extended/task policies instead of dropping it.
+- **CLI Waiver Governance CODEOWNERS Resolution**:
+  - Updated `waive` in `src/cli/runner/commandsGovernance.ts` to look up the active finding's `rule`, `detector`, and `file` before calling `engine.addWaiver()`, so `exceptions.require_approver_codeowners` and `non_waivable_rules` validate against the real affected file instead of `<unknown>`.
+
+---
+
 ## [2.0.1] - 2026-12-26
 
 Post-release alignment patch fixing a broken keybinding command ID, wiring `package.nls.json` and `vscode.l10n.t(...)`, completing Dashboard trend reload persistence, and syncing remaining stale docs.

@@ -3,6 +3,7 @@ import path from "node:path";
 import { parseArchitectureDiagram, type DirectedArchitectureEdge } from "../../architecture/diagramParser";
 import type { ArchDebtEntry } from "../../architecture/graphAnalysis";
 import { indexTreeImports } from "../../architecture/graphIndex";
+import { loadTypeScriptApi } from "../../util/typescriptLoader";
 import { gitBuffer, gitText, readBlobsBatch } from "../../git/cli";
 import type { VirtualTreeFs } from "../../git/virtualTree";
 import { makeFinding } from "../finding";
@@ -164,7 +165,7 @@ export async function evaluateArchitectureFiles(
   result.findings.push(...mappingResult.warnings.map((message) => archWarning(contractFile, "node_mapping", message)));
   const warningMessages = new Set(result.findings.map((finding) => finding.message));
 
-  const typescript = await import("typescript");
+  const typescript = await loadTypeScriptApi();
   const compilerOptions = await loadCompilerOptions(resolutionRoot, typescript, virtualFs);
   const goModule = await loadGoModule(resolutionRoot, virtualFs);
 

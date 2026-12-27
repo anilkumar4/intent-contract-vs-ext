@@ -172,10 +172,12 @@ export function mergeHighRisk(upstreamDocs: RawPolicyDocument[], taskDoc: RawPol
   const include = uniqueStrings(configs.flatMap((cfg) => cfg.include ?? []));
   // Upstream excludes apply globally; task excludes cannot weaken upstream includes (already validated).
   const exclude = uniqueStrings(configs.flatMap((cfg) => cfg.exclude ?? []));
+  const secrets = configs.some((cfg) => cfg.secrets === true);
   return {
     ...(packs.length > 0 ? { packs } : {}),
     include,
-    exclude
+    exclude,
+    ...(secrets ? { secrets: true } : {})
   };
 }
 

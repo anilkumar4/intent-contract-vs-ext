@@ -2,7 +2,7 @@
   "name": "intent-contract",
   "displayName": "%displayName%",
   "description": "%description%",
-  "version": "2.0.1",
+  "version": "2.0.3",
   "l10n": "./l10n",
   "publisher": "anilkumar4",
   "repository": {

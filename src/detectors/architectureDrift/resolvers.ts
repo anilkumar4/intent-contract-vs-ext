@@ -3,6 +3,7 @@ import path from "node:path";
 import type * as ts from "typescript";
 import type { VirtualTreeFs } from "../../git/virtualTree";
 import { toRepoPath } from "../../util/paths";
+import { loadTypeScriptApi } from "../../util/typescriptLoader";
 import { JS_EXTENSIONS, RUST_EXTENSIONS } from "./types";
 
 export async function resolveImportForFile(
@@ -28,7 +29,7 @@ export async function loadArchResolutionContext(root: string): Promise<{
   compilerOptions: ts.CompilerOptions;
   goModule: string | undefined;
 }> {
-  const typescript = await import("typescript");
+  const typescript = await loadTypeScriptApi();
   return {
     typescript,
     compilerOptions: await loadCompilerOptions(root, typescript),

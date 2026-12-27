@@ -100,6 +100,8 @@ import { buildCspMeta } from "../../src/ui/webviewSecurity";
 import { IntentTestingController } from "../../src/ui/testingController";
 import { buildStrictExternalCsp } from "../../src/ui/webview/shared";
 import { DASHBOARD_CLIENT_SCRIPT } from "../../src/ui/dashboard/clientScript";
+import { loadTypeScriptApi } from "../../src/util/typescriptLoader";
+import { mergeHighRisk } from "../../src/contract/merger/sections";
 
 const tempDirs: string[] = [];
 
@@ -242,5 +244,38 @@ describe("v2.0.0 alignment gates", () => {
     expect(DASHBOARD_CLIENT_SCRIPT).toContain("vscode.getState");
     const setStateIdx = DASHBOARD_CLIENT_SCRIPT.indexOf("vscode.setState");
     expect(setStateIdx).toBeGreaterThan(DASHBOARD_CLIENT_SCRIPT.indexOf("container.replaceChildren(table)"));
+  });
+
+  it("routes all dynamic TypeScript Compiler API loads through loadTypeScriptApi() with CJS bundle fallback", async () => {
+    const repoRoot = path.resolve(__dirname, "../..");
+    const srcDir = path.join(repoRoot, "src");
+    const rawImports: string[] = [];
+    async function scan(dir: string): Promise<void> {
+      for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) await scan(full);
+        else if (entry.name.endsWith(".ts")) {
+          const rel = path.relative(repoRoot, full).replace(/\\/g, "/");
+          if (rel === "src/util/typescriptLoader.ts") continue;
+          const content = await fs.readFile(full, "utf8");
+          if (/await\s+import\s*\(\s*["']typescript["']\s*\)/.test(content)) rawImports.push(rel);
+        }
+      }
+    }
+    await scan(srcDir);
+    expect(rawImports).toEqual([]);
+
+    const tsApi = await loadTypeScriptApi();
+    expect(typeof tsApi.sys?.fileExists).toBe("function");
+    expect(typeof tsApi.createSourceFile).toBe("function");
+  });
+
+  it("monotonically preserves high_risk.secrets across policy merges", () => {
+    const merged = mergeHighRisk(
+      [{ name: "org", tier: "policy", scope: { read_only: [], modify_symbols: [] }, forbid: ["high_risk_files"], high_risk: { packs: ["secrets"], include: [], exclude: [], secrets: true }, allow_exceptions: false }],
+      { name: "task", intent: "edit", scope: { modify: ["src/**"], read_only: [], modify_symbols: [] }, forbid: [], allow_exceptions: false }
+    );
+    expect(merged?.secrets).toBe(true);
+    expect(merged?.packs).toEqual(["secrets"]);
   });
 });

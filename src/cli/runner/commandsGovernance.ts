@@ -90,13 +90,23 @@ export async function runGovernanceCommand(
     const ttlHours = ttlIdx >= 0 ? Number(requireValue(filtered, ttlIdx + 1, "--ttl")) : undefined;
     if (ttlHours !== undefined && (!Number.isFinite(ttlHours) || ttlHours <= 0)) throw new Error("--ttl must be a positive number of hours.");
     const now = Date.now();
-    const added = await engine.addWaiver(root, {
-      id, reason, timestamp: new Date(now).toISOString(),
-      ...(ticketIdx >= 0 ? { ticket: requireValue(filtered, ticketIdx + 1, "--ticket") } : {}),
-      ...(approverIdx >= 0 ? { approver: requireValue(filtered, approverIdx + 1, "--approver") } : {}),
-      ...(ttlHours !== undefined ? { expires_at: new Date(now + ttlHours * 3600_000).toISOString() } : {}),
-      ...(filtered.includes("--emergency") ? { emergency: true } : {})
-    });
+    const checkResult = await engine.check(root);
+    const matched = checkResult.allFindings.find((f) => f.id === id || f.legacyId === id);
+    const findingContext = matched
+      ? { rule: matched.rule, detector: matched.detector, file: matched.file }
+      : {};
+    const added = await engine.addWaiver(
+      root,
+      {
+        id, reason, timestamp: new Date(now).toISOString(),
+        ...(matched ? { rule: matched.rule } : {}),
+        ...(ticketIdx >= 0 ? { ticket: requireValue(filtered, ticketIdx + 1, "--ticket") } : {}),
+        ...(approverIdx >= 0 ? { approver: requireValue(filtered, approverIdx + 1, "--approver") } : {}),
+        ...(ttlHours !== undefined ? { expires_at: new Date(now + ttlHours * 3600_000).toISOString() } : {}),
+        ...(filtered.includes("--emergency") ? { emergency: true } : {})
+      },
+      findingContext
+    );
     process.stdout.write(`Waiver saved for "${id}" (${added.pathKind}${added.filePath ? `: ${added.filePath}` : ""}).\n`);
     return 0;
   }

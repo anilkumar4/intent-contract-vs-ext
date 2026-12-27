@@ -1,5 +1,6 @@
 import path from "node:path";
 import type * as ts from "typescript";
+import { loadTypeScriptApi } from "../../util/typescriptLoader";
 import type { AstImportRef, AstSymbolNode, AstTestBlock, LanguageAstAdapter } from "../adapter";
 import { extractTsSymbolsWithApi, isTsJsFile } from "../tsSymbols";
 import { extractTsTestBlocks } from "./tests";
@@ -139,7 +140,7 @@ let cachedTsAdapter: TsAstAdapter | undefined;
 
 export async function loadTsAstAdapter(): Promise<TsAstAdapter> {
   if (!cachedTsAdapter) {
-    const tsApi = await import("typescript");
+    const tsApi = await loadTypeScriptApi();
     cachedTsAdapter = new TsAstAdapter(tsApi);
   }
   return cachedTsAdapter;

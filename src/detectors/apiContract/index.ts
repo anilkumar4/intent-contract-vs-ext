@@ -1,5 +1,6 @@
 import path from "node:path";
 import { multiLangForFile } from "../../ast/multiLangAdapter";
+import { loadTypeScriptApi } from "../../util/typescriptLoader";
 import type { Contract, FileChange, Finding } from "../types";
 import { compareGraphql, compareOpenApi, compareProto } from "./schemas";
 import { compareMultiLangExports, compareTsExports } from "./tsExports";
@@ -31,7 +32,7 @@ export async function detectApiBreakingChanges(changes: FileChange[], contract: 
       continue;
     }
     if (JS_TS_EXTS.has(ext) && !/\.(?:test|spec)\./i.test(base)) {
-      if (!tsApi) tsApi = await import("typescript");
+      if (!tsApi) tsApi = await loadTypeScriptApi();
       findings.push(...compareTsExports(file, change.beforeContent, afterContent, tsApi));
       continue;
     }

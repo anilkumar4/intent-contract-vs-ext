@@ -1,5 +1,6 @@
 import path from "node:path";
 import type * as ts from "typescript";
+import { loadTypeScriptApi } from "../util/typescriptLoader";
 
 export interface AstSymbolSpan {
   name: string;
@@ -18,7 +19,7 @@ export function isTsJsFile(file: string): boolean {
 }
 
 export async function extractTsSymbols(sourceText: string, file: string): Promise<AstSymbolSpan[]> {
-  const tsApi = await import("typescript");
+  const tsApi = await loadTypeScriptApi();
   return extractTsSymbolsWithApi(sourceText, file, tsApi);
 }
 
@@ -97,7 +98,7 @@ export async function restoreSymbolFromBaseline(
   if (!isTsJsFile(file)) {
     return { restored: false, content: currentSource };
   }
-  const tsApi = await import("typescript");
+  const tsApi = await loadTypeScriptApi();
   const baselineSymbols = extractTsSymbolsWithApi(baselineSource, file, tsApi);
   const currentSymbols = extractTsSymbolsWithApi(currentSource, file, tsApi);
 
